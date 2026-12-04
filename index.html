@@ -122,6 +122,20 @@
         <button class="btn-set" id="lock-btn" onclick="activateAdminMode()">🔑 Вход Админа</button>
     </div>
 
+    <!-- ===== Навигация (видна всем) ===== -->
+    <div class="card" style="padding: 10px;">
+        <div style="display:flex; gap:8px; flex-wrap:wrap;">
+            <a href="https://89272810060n-wq.github.io/footballpro/"
+               style="flex:1; min-width:140px; text-align:center; padding:10px 12px; background:#e9ecef; color:#343a40; text-decoration:none; border-radius:6px; font-weight:bold; font-size:14px;">
+               ⚽ Турнир
+            </a>
+            <a href="https://89272810060n-wq.github.io/footballpro/history.html"
+               style="flex:1; min-width:140px; text-align:center; padding:10px 12px; background:#6f42c1; color:white; text-decoration:none; border-radius:6px; font-weight:bold; font-size:14px;">
+               📚 История
+            </a>
+        </div>
+    </div>
+
     <div class="card admin-only">
         <h2>Панель управления сезоном</h2>
         <button class="btn-main" onclick="syncLastGames()">🔄 Занести результаты и рассчитать рейтинг дня</button>
@@ -189,7 +203,18 @@
     const AUTOGOAL = "Автогол";
     const RESET_PASSWORD = "88888";
 
-        // ================= АРХИВАЦИЯ ДНЯ В ИСТОРИЮ =================
+    let seasonScorers = {}; 
+    let processedMatchIds = []; 
+    
+    // Сортировка по умолчанию:
+    // 1) Голы — больше выше
+    // 2) Игры — меньше выше
+    // 3) Сред.Р — больше выше
+    // 4) Имя — по алфавиту
+    let currentSortColumn = 'default'; 
+    let currentSortDirection = 'desc'; 
+
+    // ================= АРХИВАЦИЯ ДНЯ В ИСТОРИЮ =================
     function todayKey() {
         const d = new Date();
         const y = d.getFullYear();
@@ -229,18 +254,6 @@
         if (!ok) return { ok: false, reason: 'write_error' };
         return { ok: true, key: key };
     }
-
-    
-    let seasonScorers = {}; 
-    let processedMatchIds = []; 
-    
-    // Сортировка по умолчанию:
-    // 1) Голы — больше выше
-    // 2) Игры — меньше выше
-    // 3) Сред.Р — больше выше
-    // 4) Имя — по алфавиту
-    let currentSortColumn = 'default'; 
-    let currentSortDirection = 'desc'; 
 
     // ================= AUTH FETCH =================
     // Единая обёртка над fetch к Realtime Database:
@@ -662,7 +675,8 @@
     //   3) Каждому игроку, участвовавшему в матчах, прибавляем +1 игру
     //      и +dayPts[его команды] к winPts.
     //   4) Голы распределяем как обычно; Автоголу games = число матчей с его голами.
-        async function syncLastGames() {
+    //   5) Дополнительно архивируем снимок текущего турнира в season_history/day_YYYY-MM-DD.
+    async function syncLastGames() {
         if (!document.body.classList.contains('is-admin')) return;
         document.getElementById('sync-status').innerText = "Считывание текущего турнира...";
 
