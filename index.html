@@ -189,6 +189,48 @@
     const AUTOGOAL = "Автогол";
     const RESET_PASSWORD = "88888";
 
+        // ================= АРХИВАЦИЯ ДНЯ В ИСТОРИЮ =================
+    function todayKey() {
+        const d = new Date();
+        const y = d.getFullYear();
+        const m = String(d.getMonth() + 1).padStart(2, '0');
+        const day = String(d.getDate()).padStart(2, '0');
+        return 'day_' + y + '-' + m + '-' + day;
+    }
+
+    async function archiveCurrentDay(tournamentData, dayPts, newMatchesCount) {
+        const key = todayKey();
+        // Защита: если день уже архивирован — не перезаписываем
+        const existingRes = await authFetch(FIREBASE_URL + "/season_history/" + key + ".json");
+        if (existingRes.ok) {
+            const existing = await existingRes.json();
+            if (existing) {
+                return { ok: false, reason: 'already_archived', date: key.replace('day_', '') };
+            }
+        }
+        const payload = {
+            archivedAt: new Date().toISOString(),
+            dayPts: dayPts,
+            newMatchesCount: newMatchesCount,
+            snapshot: {
+                teams: tournamentData.teams || [],
+                teamPlayers: tournamentData.teamPlayers || {},
+                teamRatings: tournamentData.teamRatings || {},
+                games: Object.values(tournamentData.games || {}),
+                timeCurrent: tournamentData.timeCurrent
+            }
+        };
+        const saveRes = await authFetch(FIREBASE_URL + "/season_history/" + key + ".json", {
+            method: 'PUT',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify(payload)
+        });
+        const ok = await checkWriteResponse(saveRes, 'archiveCurrentDay');
+        if (!ok) return { ok: false, reason: 'write_error' };
+        return { ok: true, key: key };
+    }
+
+    
     let seasonScorers = {}; 
     let processedMatchIds = []; 
     
@@ -620,11 +662,24 @@
     //   3) Каждому игроку, участвовавшему в матчах, прибавляем +1 игру
     //      и +dayPts[его команды] к winPts.
     //   4) Голы распределяем как обычно; Автоголу games = число матчей с его голами.
-    async function syncLastGames() {
+        async function syncLastGames() {
         if (!document.body.classList.contains('is-admin')) return;
         document.getElementById('sync-status').innerText = "Считывание текущего турнира...";
 
         try {
+            // === ЗАЩИТА: один день = один занос ===
+            const key = todayKey();
+            const checkRes = await authFetch(FIREBASE_URL + "/season_history/" + key + ".json");
+            if (checkRes.ok) {
+                const existing = await checkRes.json();
+                if (existing) {
+                    alert("Этот игровой день уже занесён в историю (" + key.replace('day_', '') + ").\n\n" +
+                          "Повторный занос в один день запрещён.");
+                    document.getElementById('sync-status').innerText = "День уже занесён в историю.";
+                    return;
+                }
+            }
+
             let res = await authFetch(FIREBASE_URL + "/tournament.json");
             if (!res.ok) {
                 alert("Не удалось прочитать данные турнира (HTTP " + res.status + ").");
@@ -632,7 +687,7 @@
                 return;
             }
             let tournamentData = await res.json();
-            
+
             if (!tournamentData || !tournamentData.games) {
                 alert("В текущем турнире нет сыгранных матчей для переноса!");
                 document.getElementById('sync-status').innerText = "Нет новых игр.";
@@ -648,7 +703,6 @@
             let skippedPlayers = new Set();
             let autogoalMatchIds = new Set();
 
-            // 1. Отбираем новые матчи
             currentGames.forEach(function(game) {
                 if (game && game.id && processedMatchIds.indexOf(game.id) === -1) {
                     newMatches.push(game);
@@ -662,7 +716,6 @@
                 return;
             }
 
-            // 2. Считаем очки каждой команды ТОЛЬКО по новым матчам (за игровой день)
             let dayPts = {};
             currentTeams.forEach(function(t) { dayPts[t] = 0; });
 
@@ -674,67 +727,63 @@
                 else { dayPts[g.t1] += 1; dayPts[g.t2] += 1; }
             });
 
-            // 3. Собираем игроков, участвовавших в новых матчах, и распределяем голы
             let activePlayersToday = new Set();
-            let playerTeamToday = {}; // playerName -> teamName
+            let playerTeamToday = {};
 
             newMatches.forEach(function(game) {
                 if (game.scorers1) {
                     game.scorers1.forEach(function(player) {
-                        let key = player.trim();
-                        if (seasonScorers[key]) {
-                            seasonScorers[key].goals += 1;
-                            if (key === AUTOGOAL) autogoalMatchIds.add(game.id);
-                        } else if (key) {
-                            skippedPlayers.add(key);
+                        let k = player.trim();
+                        if (seasonScorers[k]) {
+                            seasonScorers[k].goals += 1;
+                            if (k === AUTOGOAL) autogoalMatchIds.add(game.id);
+                        } else if (k) {
+                            skippedPlayers.add(k);
                         }
                     });
                 }
                 let pList1 = currentTeamPlayers[game.t1] || [];
                 pList1.forEach(function(p) {
-                    let key = p.trim();
-                    if (!key) return;
-                    if (seasonScorers[key]) {
-                        activePlayersToday.add(key);
-                        playerTeamToday[key] = game.t1;
+                    let k = p.trim();
+                    if (!k) return;
+                    if (seasonScorers[k]) {
+                        activePlayersToday.add(k);
+                        playerTeamToday[k] = game.t1;
                     } else {
-                        skippedPlayers.add(key);
+                        skippedPlayers.add(k);
                     }
                 });
 
                 if (game.scorers2) {
                     game.scorers2.forEach(function(player) {
-                        let key = player.trim();
-                        if (seasonScorers[key]) {
-                            seasonScorers[key].goals += 1;
-                            if (key === AUTOGOAL) autogoalMatchIds.add(game.id);
-                        } else if (key) {
-                            skippedPlayers.add(key);
+                        let k = player.trim();
+                        if (seasonScorers[k]) {
+                            seasonScorers[k].goals += 1;
+                            if (k === AUTOGOAL) autogoalMatchIds.add(game.id);
+                        } else if (k) {
+                            skippedPlayers.add(k);
                         }
                     });
                 }
                 let pList2 = currentTeamPlayers[game.t2] || [];
                 pList2.forEach(function(p) {
-                    let key = p.trim();
-                    if (!key) return;
-                    if (seasonScorers[key]) {
-                        activePlayersToday.add(key);
-                        playerTeamToday[key] = game.t2;
+                    let k = p.trim();
+                    if (!k) return;
+                    if (seasonScorers[k]) {
+                        activePlayersToday.add(k);
+                        playerTeamToday[k] = game.t2;
                     } else {
-                        skippedPlayers.add(key);
+                        skippedPlayers.add(k);
                     }
                 });
 
                 processedMatchIds.push(game.id);
             });
 
-            // 4. Начисляем игры и winPts = дневные очки команды игрока
             activePlayersToday.forEach(function(player) {
                 if (!seasonScorers[player]) return;
                 if (player === AUTOGOAL) return;
-
                 seasonScorers[player].games += 1;
-
                 let teamOfPlayer = playerTeamToday[player];
                 if (teamOfPlayer && dayPts[teamOfPlayer] !== undefined) {
                     seasonScorers[player].winPts += dayPts[teamOfPlayer];
@@ -746,7 +795,6 @@
             }
             if (seasonScorers[AUTOGOAL]) seasonScorers[AUTOGOAL].winPts = 0;
 
-            // 5. Сохраняем в Firebase
             const saveRes = await authFetch(FIREBASE_URL + "/season_archive.json", {
                 method: 'PUT',
                 headers: { 'Content-Type': 'application/json' },
@@ -759,18 +807,20 @@
                 return;
             }
 
-            // 6. Отчёт
-            let dayPtsText = Object.keys(dayPts).map(function(t) {
-                return t + ": " + dayPts[t];
-            }).join(", ");
+            // === АРХИВАЦИЯ ДНЯ ===
+            const arch = await archiveCurrentDay(tournamentData, dayPts, newMatchesCount);
 
+            let dayPtsText = Object.keys(dayPts).map(function(t) { return t + ": " + dayPts[t]; }).join(", ");
             let statusMsg = "Рейтинг обновлён! Новых матчей: " + newMatchesCount +
                             ". Очки команд за день: " + dayPtsText + ".";
             if (skippedPlayers.size > 0) {
                 statusMsg += " Пропущены (нет в таблице): " + Array.from(skippedPlayers).join(', ') + ".";
             }
+            if (arch.ok) statusMsg += " 📚 День сохранён в историю.";
+            else if (arch.reason === 'already_archived') statusMsg += " (Архив дня уже существовал.)";
+            else if (arch.reason === 'write_error') statusMsg += " ⚠ Не удалось сохранить архив дня.";
             document.getElementById('sync-status').innerText = statusMsg;
-            
+
             let alertMsg = "Синхронизация завершена!\n" +
                            "Занесено новых матчей: " + newMatchesCount + ".\n" +
                            "Очки команд за этот день:\n" +
@@ -782,11 +832,14 @@
                             Array.from(skippedPlayers).join("\n— ") +
                             "\n\nЕсли их нужно учитывать, добавьте их через форму «Добавить нового игрока» заранее.";
             }
+            if (arch.ok) alertMsg += "\n\n📚 Игровой день сохранён в историю.";
+            else if (arch.reason === 'already_archived') alertMsg += "\n\n📚 Архив дня уже существовал — не перезаписан.";
             alert(alertMsg);
             renderSeasonTable();
             refreshRenameSelect();
 
         } catch (e) {
+            console.error(e);
             alert("Ошибка соединения с базой данных.");
             document.getElementById('sync-status').innerText = "Ошибка соединения.";
         }
