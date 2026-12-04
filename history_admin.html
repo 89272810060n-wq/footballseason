@@ -1,0 +1,501 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">
+    <title>Управление историей игровых дней</title>
+
+    <!-- ================= Firebase Auth (модуль) ================= -->
+    <script type="module">
+      import { initializeApp } from "https://www.gstatic.com/firebasejs/10.11.0/firebase-app.js";
+      import { getAuth, signInWithEmailAndPassword, onAuthStateChanged } from "https://www.gstatic.com/firebasejs/10.11.0/firebase-auth.js";
+
+      const firebaseConfig = {
+          apiKey: "AIzaSyDsJEoG3rtbOla81Ni7CStVeOYhKdK5qNw",
+          authDomain: "football-7ea89.firebaseapp.com",
+          databaseURL: "https://football-7ea89-default-rtdb.europe-west1.firebasedatabase.app",
+          projectId: "football-7ea89",
+          storageBucket: "football-7ea89.firebasestorage.app",
+          messagingSenderId: "300547147896",
+          appId: "1:300547147896:web:1f05e11a83314c8af3058d"
+        };
+
+      const app = initializeApp(firebaseConfig);
+      const auth = getAuth(app);
+      window.firebaseAuth = auth;
+
+      window.authReady = new Promise((resolve) => {
+        onAuthStateChanged(auth, (user) => {
+          if (user) resolve(user);
+        });
+      });
+
+      // Автовход как «игрок» (только чтение)
+      signInWithEmailAndPassword(auth, 'player@football.local', 'player123')
+        .then(() => console.log('Вход как игрок выполнен'))
+        .catch(err => console.error('Ошибка входа игрока:', err));
+
+      window.loginAsJudge = function() {
+        return signInWithEmailAndPassword(auth, 'judge@football.local', 'judge123');
+      };
+    </script>
+
+    <style>
+        :root { --prm: #007bff; --suc: #28a745; --dng: #dc3545; --drk: #343a40; --pur: #6f42c1; }
+        body { font-family: -apple-system, sans-serif; margin: 10px; background: #f0f2f5; padding-bottom: 30px; }
+        .card { background: white; padding: 15px; border-radius: 12px; margin-bottom: 15px; box-shadow: 0 4px 6px rgba(0,0,0,0.05); }
+        .flex-hdr { display: flex; justify-content: space-between; align-items: center; margin-bottom: 15px; flex-wrap: wrap; gap: 8px; }
+        h1 { font-size: 20px; margin: 0; color: var(--drk); }
+        h2 { font-size: 16px; margin: 0 0 10px 0; color: #555; }
+        .btn-set { background: #ffc107; border: none; padding: 10px 14px; border-radius: 6px; font-weight: bold; cursor: pointer; font-size: 14px; }
+        .btn-main { width: 100%; padding: 14px; font-size: 16px; background: var(--suc); color: white; border: none; border-radius: 8px; font-weight: bold; cursor: pointer; margin-top: 5px; }
+        .btn-main:active { background: #1e7e34; }
+        .btn-main:disabled { background: #ccc; cursor: not-allowed; }
+        .btn-secondary {
+            padding: 10px 16px; background: #fff; color: var(--prm);
+            border: 1px solid var(--prm); border-radius: 6px; font-weight: bold;
+            cursor: pointer; font-size: 14px;
+        }
+        .btn-secondary:hover { background: #eaf3ff; }
+        .btn-small {
+            padding: 8px 12px; border-radius: 6px; font-weight: bold; cursor: pointer;
+            font-size: 13px; border: 1px solid var(--prm); background: #fff; color: var(--prm);
+        }
+        .btn-small:hover { background: #eaf3ff; }
+        .btn-small.danger { border-color: var(--dng); color: var(--dng); }
+        .btn-small.danger:hover { background: #ffecec; }
+        .btn-small.purple { border-color: var(--pur); color: var(--pur); }
+        .btn-small.purple:hover { background: #f3efff; }
+
+        .admin-only { display: none; }
+        body.is-admin .admin-only { display: block; }
+
+        .sync-info { font-size: 13px; color: #666; margin-top: 8px; text-align: center; font-style: italic; }
+        .status-ok { color: var(--suc); }
+        .status-err { color: var(--dng); }
+
+        input[type="date"], input[type="text"] {
+            padding: 10px; border: 1px solid #ccc; border-radius: 6px;
+            font-size: 14px; box-sizing: border-box; width: 100%;
+        }
+
+        .history-item {
+            display: flex; justify-content: space-between; align-items: center;
+            gap: 8px; padding: 10px 12px; border: 1px solid #eee; border-radius: 8px;
+            margin-bottom: 8px; background: #fafbfc; flex-wrap: wrap;
+        }
+        .history-item .h-meta { flex: 1; min-width: 180px; }
+        .history-item .h-date { font-weight: bold; color: var(--drk); font-size: 14px; }
+        .history-item .h-sub { font-size: 12px; color: #666; margin-top: 2px; }
+        .history-item .h-actions { display: flex; gap: 6px; flex-wrap: wrap; }
+        .history-empty { color: #888; font-style: italic; text-align: center; padding: 12px; font-size: 13px; }
+
+        .snapshot-view {
+            background: #f8f9fa; border-radius: 8px; padding: 10px 12px;
+            margin-top: 8px; font-size: 13px; color: #333; white-space: pre-wrap;
+            max-height: 400px; overflow-y: auto; font-family: monospace;
+        }
+        .back-link {
+            display: inline-block; margin-bottom: 10px; color: var(--prm);
+            text-decoration: none; font-weight: bold; font-size: 14px;
+        }
+        .back-link:hover { text-decoration: underline; }
+    </style>
+</head>
+<body>
+
+    <a class="back-link" href="https://89272810060n-wq.github.io/footballpro/history.html">← К истории игровых дней</a>
+
+    <div class="flex-hdr">
+        <h1>⚙ Управление историей игровых дней</h1>
+        <button class="btn-set" id="lock-btn" onclick="activateAdminMode()">🔑 Вход Админа</button>
+    </div>
+
+    <!-- ===== Форма «Занести день» ===== -->
+    <div class="card admin-only">
+        <h2>📥 Занести день из текущего турнира</h2>
+        <p style="font-size:13px; color:#666; margin:0 0 10px 0;">
+            Берёт текущий <b>tournament</b> (команды, составы, рейтинги, матчи) и сохраняет его снимок
+            в <b>season_history</b> за выбранную дату. Статистика сезона (season_archive) не меняется.
+        </p>
+        <label style="display:block; font-size:13px; color:#555; margin-bottom:6px;">Дата игрового дня:</label>
+        <input type="date" id="archive-date">
+        <button class="btn-main" id="archive-btn" onclick="archiveFromTournament()">📥 Взять турнир и сохранить за эту дату</button>
+        <div class="sync-info" id="archive-status"></div>
+    </div>
+
+    <!-- ===== Список дней ===== -->
+    <div class="card admin-only">
+        <h2>📚 Существующие дни в истории</h2>
+        <div id="history-list"><div class="history-empty">Загрузка...</div></div>
+        <div class="sync-info" id="list-status"></div>
+    </div>
+
+    <!-- ===== Просмотр снимка ===== -->
+    <div class="card admin-only" id="snapshot-card" style="display:none;">
+        <h2 id="snapshot-title">Просмотр снимка</h2>
+        <div class="snapshot-view" id="snapshot-content"></div>
+        <button class="btn-secondary" style="margin-top:10px;" onclick="closeSnapshot()">Закрыть просмотр</button>
+    </div>
+
+<script>
+    const FIREBASE_URL = "https://football-7ea89-default-rtdb.europe-west1.firebasedatabase.app";
+    const AUTOGOAL = "Автогол";
+    const ADMIN_PIN = "55555";
+
+    let historyCache = null;
+
+    // ================= AUTH FETCH =================
+    async function authFetch(url, options = {}) {
+        const auth = window.firebaseAuth;
+        if (!auth) throw new Error('Firebase Auth не инициализирован');
+        if (!auth.currentUser && window.authReady) {
+            try { await window.authReady; } catch (e) {}
+        }
+        if (!auth.currentUser) throw new Error('Нет активного пользователя');
+        const token = await auth.currentUser.getIdToken();
+        const sep = url.includes('?') ? '&' : '?';
+        return fetch(`${url}${sep}auth=${token}`, options);
+    }
+
+    async function checkWriteResponse(r, label) {
+        if (!r || r.ok) return true;
+        let body = '';
+        try { body = await r.text(); } catch (e) {}
+        console.warn('[' + label + '] запись отклонена:', r.status, body);
+        return false;
+    }
+
+    // ================= ВХОД АДМИНА =================
+    async function activateAdminMode() {
+        let pin = prompt("Введите пароль Администратора:");
+        if (pin !== ADMIN_PIN) {
+            alert("Неверный пароль!");
+            return;
+        }
+        try {
+            if (window.loginAsJudge) await window.loginAsJudge();
+            document.body.classList.add('is-admin');
+            document.getElementById('lock-btn').style.display = 'none';
+            alert("Права администратора подтверждены!");
+            loadHistoryList();
+        } catch (e) {
+            alert("Не удалось войти как администратор: " + e.message);
+        }
+    }
+
+    // ================= УТИЛИТЫ =================
+    function todayKey() {
+        const d = new Date();
+        const y = d.getFullYear();
+        const m = String(d.getMonth() + 1).padStart(2, '0');
+        const day = String(d.getDate()).padStart(2, '0');
+        return 'day_' + y + '-' + m + '-' + day;
+    }
+
+    function dateToKey(dateStr) {
+        // dateStr в формате YYYY-MM-DD
+        return 'day_' + dateStr;
+    }
+
+    function keyToDate(key) {
+        return key.replace('day_', '');
+    }
+
+    function isValidDateStr(s) {
+        if (!/^\d{4}-\d{2}-\d{2}$/.test(s)) return false;
+        const d = new Date(s + 'T00:00:00');
+        return !isNaN(d.getTime());
+    }
+
+    function computeDayPts(tournamentData) {
+        const teams = tournamentData.teams || [];
+        const games = tournamentData.games ? Object.values(tournamentData.games) : [];
+        const dayPts = {};
+        teams.forEach(function(t) { dayPts[t] = 0; });
+        games.forEach(function(g) {
+            if (dayPts[g.t1] === undefined) dayPts[g.t1] = 0;
+            if (dayPts[g.t2] === undefined) dayPts[g.t2] = 0;
+            if (g.s1 > g.s2) dayPts[g.t1] += 3;
+            else if (g.s1 < g.s2) dayPts[g.t2] += 3;
+            else { dayPts[g.t1] += 1; dayPts[g.t2] += 1; }
+        });
+        return dayPts;
+    }
+
+    function buildSnapshotPayload(tournamentData) {
+        const gamesArr = tournamentData.games ? Object.values(tournamentData.games) : [];
+        return {
+            archivedAt: new Date().toISOString(),
+            dayPts: computeDayPts(tournamentData),
+            newMatchesCount: gamesArr.length,
+            snapshot: {
+                teams: tournamentData.teams || [],
+                teamPlayers: tournamentData.teamPlayers || {},
+                teamRatings: tournamentData.teamRatings || {},
+                games: gamesArr,
+                timeCurrent: tournamentData.timeCurrent
+            }
+        };
+    }
+
+    // ================= ЗАНЕСТИ ДЕНЬ ИЗ ТУРНИРА =================
+    async function archiveFromTournament() {
+        if (!document.body.classList.contains('is-admin')) {
+            alert('Только для администратора.');
+            return;
+        }
+        const dateInput = document.getElementById('archive-date');
+        const statusEl = document.getElementById('archive-status');
+        const dateStr = dateInput.value;
+
+        if (!dateStr || !isValidDateStr(dateStr)) {
+            alert('Выберите корректную дату.');
+            return;
+        }
+        const key = dateToKey(dateStr);
+
+        // Проверка существования
+        try {
+            const checkRes = await authFetch(FIREBASE_URL + "/season_history/" + key + ".json");
+            if (checkRes.ok) {
+                const existing = await checkRes.json();
+                if (existing) {
+                    if (!confirm('Запись за ' + dateStr + ' уже существует. Перезаписать её данными из текущего турнира?')) {
+                        return;
+                    }
+                }
+            }
+        } catch (e) {
+            alert('Ошибка проверки: ' + e.message);
+            return;
+        }
+
+        // Читаем турнир
+        statusEl.className = 'sync-info';
+        statusEl.innerText = 'Чтение текущего турнира...';
+        let tournamentData;
+        try {
+            const res = await authFetch(FIREBASE_URL + "/tournament.json");
+            if (!res.ok) {
+                statusEl.className = 'sync-info status-err';
+                statusEl.innerText = 'Не удалось прочитать tournament (HTTP ' + res.status + ')';
+                return;
+            }
+            tournamentData = await res.json();
+        } catch (e) {
+            statusEl.className = 'sync-info status-err';
+            statusEl.innerText = 'Ошибка чтения турнира: ' + e.message;
+            return;
+        }
+
+        if (!tournamentData || !tournamentData.games) {
+            statusEl.className = 'sync-info status-err';
+            statusEl.innerText = 'В текущем турнире нет матчей.';
+            return;
+        }
+
+        const payload = buildSnapshotPayload(tournamentData);
+        const gamesCount = payload.snapshot.games.length;
+
+        statusEl.innerText = 'Сохранение за ' + dateStr + ' (' + gamesCount + ' матчей)...';
+        try {
+            const saveRes = await authFetch(FIREBASE_URL + "/season_history/" + key + ".json", {
+                method: 'PUT',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify(payload)
+            });
+            const ok = await checkWriteResponse(saveRes, 'archiveFromTournament');
+            if (!ok) {
+                statusEl.className = 'sync-info status-err';
+                statusEl.innerText = 'Сервер отклонил запись (нет прав judge?).';
+                return;
+            }
+            statusEl.className = 'sync-info status-ok';
+            statusEl.innerText = '✅ Сохранено за ' + dateStr + '. Матчей: ' + gamesCount + '.';
+            loadHistoryList();
+        } catch (e) {
+            statusEl.className = 'sync-info status-err';
+            statusEl.innerText = 'Ошибка записи: ' + e.message;
+        }
+    }
+
+    // ================= СПИСОК ДНЕЙ =================
+    async function loadHistoryList() {
+        const container = document.getElementById('history-list');
+        if (!container) return;
+        try {
+            const res = await authFetch(FIREBASE_URL + "/season_history.json");
+            if (!res.ok) {
+                container.innerHTML = '<div class="history-empty">Не удалось загрузить историю</div>';
+                return;
+            }
+            const data = await res.json();
+            historyCache = data || {};
+            renderHistoryList();
+        } catch (e) {
+            container.innerHTML = '<div class="history-empty">Ошибка загрузки: ' + e.message + '</div>';
+        }
+    }
+
+    function renderHistoryList() {
+        const container = document.getElementById('history-list');
+        if (!container) return;
+        const data = historyCache;
+        if (!data || !Object.keys(data).length) {
+            container.innerHTML = '<div class="history-empty">История пуста</div>';
+            return;
+        }
+        const keys = Object.keys(data).sort().reverse();
+        container.innerHTML = keys.map(function(k) {
+            const item = data[k] || {};
+            const snap = item.snapshot || {};
+            const gamesCount = (snap.games || []).length;
+            const dayPts = item.dayPts || {};
+            const dayPtsText = Object.keys(dayPts).map(function(t) { return t + ': ' + dayPts[t]; }).join(', ');
+            const dateStr = keyToDate(k);
+            const archivedAt = item.archivedAt ? new Date(item.archivedAt).toLocaleString() : '—';
+            return '<div class="history-item">' +
+                '<div class="h-meta">' +
+                    '<div class="h-date">📅 ' + dateStr + '</div>' +
+                    '<div class="h-sub">Матчей: ' + gamesCount + (dayPtsText ? ' · ' + dayPtsText : '') +
+                    '<br>Записано: ' + archivedAt + '</div>' +
+                '</div>' +
+                '<div class="h-actions">' +
+                    '<button class="btn-small" onclick="viewSnapshot(\'' + k + '\')">👁 Снимок</button>' +
+                    '<button class="btn-small purple" onclick="renameDay(\'' + k + '\')">✏ Дата</button>' +
+                    '<button class="btn-small" onclick="overwriteDay(\'' + k + '\')">♻ Перезаписать</button>' +
+                    '<button class="btn-small danger" onclick="deleteDay(\'' + k + '\')">🗑 Удалить</button>' +
+                '</div>' +
+            '</div>';
+        }).join('');
+    }
+
+    // ================= ПРОСМОТР СНИМКА =================
+    function viewSnapshot(key) {
+        const item = historyCache && historyCache[key];
+        if (!item) { alert('Данные не найдены. Обновите список.'); return; }
+        const card = document.getElementById('snapshot-card');
+        const title = document.getElementById('snapshot-title');
+        const content = document.getElementById('snapshot-content');
+        title.innerText = 'Снимок дня: ' + keyToDate(key);
+        content.textContent = JSON.stringify(item, null, 2);
+        card.style.display = 'block';
+        window.scrollTo({ top: card.offsetTop - 10, behavior: 'smooth' });
+    }
+
+    function closeSnapshot() {
+        document.getElementById('snapshot-card').style.display = 'none';
+    }
+
+    // ================= ПЕРЕИМЕНОВАТЬ ДАТУ =================
+    async function renameDay(oldKey) {
+        if (!document.body.classList.contains('is-admin')) return;
+        const oldDate = keyToDate(oldKey);
+        const newDate = prompt('Новая дата для дня ' + oldDate + ' (формат YYYY-MM-DD):', oldDate);
+        if (newDate === null) return;
+        if (!isValidDateStr(newDate)) { alert('Некорректная дата. Нужен формат YYYY-MM-DD.'); return; }
+        if (newDate === oldDate) { alert('Дата не изменилась.'); return; }
+
+        const newKey = dateToKey(newDate);
+        try {
+            const checkRes = await authFetch(FIREBASE_URL + "/season_history/" + newKey + ".json");
+            if (checkRes.ok) {
+                const existing = await checkRes.json();
+                if (existing) { alert('Запись за ' + newDate + ' уже существует. Сначала удалите её.'); return; }
+            }
+        } catch (e) { alert('Ошибка проверки: ' + e.message); return; }
+
+        if (!confirm('Переименовать дату ' + oldDate + ' → ' + newDate + '?')) return;
+
+        const item = historyCache[oldKey];
+        if (!item) { alert('Данные не найдены.'); return; }
+
+        try {
+            const saveRes = await authFetch(FIREBASE_URL + "/season_history/" + newKey + ".json", {
+                method: 'PUT',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify(item)
+            });
+            const ok = await checkWriteResponse(saveRes, 'renameDay:put');
+            if (!ok) { alert('Сервер отклонил запись.'); return; }
+
+            const delRes = await authFetch(FIREBASE_URL + "/season_history/" + oldKey + ".json", {
+                method: 'DELETE'
+            });
+            await checkWriteResponse(delRes, 'renameDay:delete');
+
+            document.getElementById('list-status').innerText = 'Дата изменена: ' + oldDate + ' → ' + newDate;
+            loadHistoryList();
+        } catch (e) {
+            alert('Ошибка: ' + e.message);
+        }
+    }
+
+    // ================= ПЕРЕЗАПИСАТЬ ИЗ ТУРНИРА =================
+    async function overwriteDay(key) {
+        if (!document.body.classList.contains('is-admin')) return;
+        const dateStr = keyToDate(key);
+        if (!confirm('Перезаписать день ' + dateStr + ' данными из текущего турнира?\n\n' +
+                     'Старая запись за эту дату будет заменена.')) return;
+
+        let tournamentData;
+        try {
+            const res = await authFetch(FIREBASE_URL + "/tournament.json");
+            if (!res.ok) { alert('Не удалось прочитать tournament (HTTP ' + res.status + ')'); return; }
+            tournamentData = await res.json();
+        } catch (e) { alert('Ошибка чтения турнира: ' + e.message); return; }
+
+        if (!tournamentData || !tournamentData.games) {
+            alert('В текущем турнире нет матчей.');
+            return;
+        }
+
+        const payload = buildSnapshotPayload(tournamentData);
+        try {
+            const saveRes = await authFetch(FIREBASE_URL + "/season_history/" + key + ".json", {
+                method: 'PUT',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify(payload)
+            });
+            const ok = await checkWriteResponse(saveRes, 'overwriteDay');
+            if (!ok) { alert('Сервер отклонил запись.'); return; }
+            document.getElementById('list-status').innerText = 'День ' + dateStr + ' перезаписан (' + payload.snapshot.games.length + ' матчей).';
+            loadHistoryList();
+        } catch (e) {
+            alert('Ошибка записи: ' + e.message);
+        }
+    }
+
+    // ================= УДАЛИТЬ ДЕНЬ =================
+    async function deleteDay(key) {
+        if (!document.body.classList.contains('is-admin')) return;
+        const dateStr = keyToDate(key);
+        if (!confirm('Удалить день ' + dateStr + ' из истории?\n\nЭто действие необратимо.')) return;
+        try {
+            const delRes = await authFetch(FIREBASE_URL + "/season_history/" + key + ".json", {
+                method: 'DELETE'
+            });
+            const ok = await checkWriteResponse(delRes, 'deleteDay');
+            if (!ok) { alert('Сервер отклонил удаление.'); return; }
+            document.getElementById('list-status').innerText = 'День ' + dateStr + ' удалён.';
+            loadHistoryList();
+        } catch (e) {
+            alert('Ошибка удаления: ' + e.message);
+        }
+    }
+
+    // ================= START =================
+    window.onload = async function() {
+        if (window.authReady) { try { await window.authReady; } catch (e) {} }
+        // Установить сегодняшнюю дату по умолчанию
+        const dateInput = document.getElementById('archive-date');
+        const d = new Date();
+        const yyyy = d.getFullYear();
+        const mm = String(d.getMonth() + 1).padStart(2, '0');
+        const dd = String(d.getDate()).padStart(2, '0');
+        dateInput.value = yyyy + '-' + mm + '-' + dd;
+    };
+</script>
+</body>
+</html>
