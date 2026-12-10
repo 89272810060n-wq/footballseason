@@ -733,11 +733,11 @@
             }
             if (seasonScorers[AUTOGOAL]) seasonScorers[AUTOGOAL].winPts = 0;
 
-            // === РАСЧЕТ ОЦЕНОК ===
-            // 1. Читаем голоса из season_history за этот день
+           // === РАСЧЕТ ОЦЕНОК ===
+            // 1. Читаем голоса из новой ветки /votes/
             let ratingsMap = {};
             try {
-                const vRes = await authFetch(FIREBASE_URL + "/season_history/" + key + "/byVoter.json");
+                const vRes = await authFetch(FIREBASE_URL + "/votes/" + key + ".json");
                 if (vRes.ok) {
                     const votes = await vRes.json();
                     if (votes) {
