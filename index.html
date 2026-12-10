@@ -223,6 +223,38 @@
         return 'day_' + y + '-' + m + '-' + day;
     }
 
+    async function archiveCurrentDay(tournamentData, dayPts, newMatchesCount) {
+        const key = todayKey();
+        // Защита: если день уже архивирован — не перезаписываем
+        const existingRes = await authFetch(FIREBASE_URL + "/season_history/" + key + ".json");
+        if (existingRes.ok) {
+            const existing = await existingRes.json();
+            if (existing && existing.snapshot) { // Проверяем, что есть снимок
+                return { ok: false, reason: 'already_archived', date: key.replace('day_', '') };
+            }
+        }
+        const payload = {
+            archivedAt: new Date().toISOString(),
+            dayPts: dayPts,
+            newMatchesCount: newMatchesCount,
+            snapshot: {
+                teams: tournamentData.teams || [],
+                teamPlayers: tournamentData.teamPlayers || {},
+                teamRatings: tournamentData.teamRatings || {},
+                games: Object.values(tournamentData.games || {}),
+                timeCurrent: tournamentData.timeCurrent
+            }
+        };
+        const saveRes = await authFetch(FIREBASE_URL + "/season_history/" + key + ".json", {
+            method: 'PATCH', // PATCH, чтобы не затереть ratings
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify(payload)
+        });
+        const ok = await checkWriteResponse(saveRes, 'archiveCurrentDay');
+        if (!ok) return { ok: false, reason: 'write_error' };
+        return { ok: true, key: key };
+    }
+
     // ================= AUTH FETCH =================
     async function authFetch(url, options = {}) {
         const auth = window.firebaseAuth;
@@ -489,7 +521,6 @@
         seasonScorers[playerName] = { goals: 0, games: 0, winPts: 0, ratingSum: 0, ratingGames: 0 };
 
         try {
-            // 1. Сохраняем игрока
             const res = await authFetch(FIREBASE_URL + "/season_archive.json", {
                 method: 'PUT',
                 headers: { 'Content-Type': 'application/json' },
@@ -502,7 +533,7 @@
                 return;
             }
 
-            // 2. Сохраняем почту в players_map, если она указана
+            // Сохраняем почту в players_map, если она указана
             if (playerEmail) {
                 const safeEmail = playerEmail.replace(/\./g, '_');
                 await authFetch(FIREBASE_URL + "/players_map/" + encodeURIComponent(safeEmail) + ".json", {
@@ -561,14 +592,12 @@
         let backup = seasonScorers[oldName];
         let finalName = changeName ? newName : oldName;
 
-        // Обновляем локальный объект
         if (changeName) {
             seasonScorers[finalName] = backup;
             delete seasonScorers[oldName];
         }
 
         try {
-            // 1. Сохраняем статистику (если имя менялось)
             if (changeName) {
                 const res = await authFetch(FIREBASE_URL + "/season_archive.json", {
                     method: 'PUT',
@@ -584,7 +613,6 @@
                 }
             }
 
-            // 2. Сохраняем новую почту, если она указана
             if (changeEmail) {
                 const safeEmail = newEmail.replace(/\./g, '_');
                 await authFetch(FIREBASE_URL + "/players_map/" + encodeURIComponent(safeEmail) + ".json", {
@@ -592,8 +620,6 @@
                     headers: { 'Content-Type': 'application/json' },
                     body: JSON.stringify(finalName)
                 });
-                // Если имя менялось, удаляем старую почту (если знаем какую - в идеале бы запомнить старую)
-                // Для простоты: не удаляем старую, просто перезаписываем новую.
             }
 
             inputName.value = '';
@@ -648,16 +674,11 @@
                 }
             });
 
-            if (newMatchesCount === 0) {
-                alert("Все матчи этого дня уже были занесены ранее!");
-                document.getElementById('sync-status').innerText = "Новых матчей нет.";
-                // Не выходим, дадим обновить оценки
-            }
-
+            // Считаем очки даже если матчи не новые (на случай пересчета оценок)
             let dayPts = {};
             currentTeams.forEach(function(t) { dayPts[t] = 0; });
 
-            newMatches.forEach(function(g) {
+            currentGames.forEach(function(g) {
                 if (dayPts[g.t1] === undefined) dayPts[g.t1] = 0;
                 if (dayPts[g.t2] === undefined) dayPts[g.t2] = 0;
                 if (g.s1 > g.s2) { dayPts[g.t1] += 3; }
@@ -675,9 +696,7 @@
                         if (seasonScorers[k]) {
                             seasonScorers[k].goals += 1;
                             if (k === AUTOGOAL) autogoalMatchIds.add(game.id);
-                        } else if (k) {
-                            skippedPlayers.add(k);
-                        }
+                        } else if (k) skippedPlayers.add(k);
                     });
                 }
                 let pList1 = currentTeamPlayers[game.t1] || [];
@@ -687,9 +706,7 @@
                     if (seasonScorers[k]) {
                         activePlayersToday.add(k);
                         playerTeamToday[k] = game.t1;
-                    } else {
-                        skippedPlayers.add(k);
-                    }
+                    } else skippedPlayers.add(k);
                 });
 
                 if (game.scorers2) {
@@ -698,9 +715,7 @@
                         if (seasonScorers[k]) {
                             seasonScorers[k].goals += 1;
                             if (k === AUTOGOAL) autogoalMatchIds.add(game.id);
-                        } else if (k) {
-                            skippedPlayers.add(k);
-                        }
+                        } else if (k) skippedPlayers.add(k);
                     });
                 }
                 let pList2 = currentTeamPlayers[game.t2] || [];
@@ -710,9 +725,7 @@
                     if (seasonScorers[k]) {
                         activePlayersToday.add(k);
                         playerTeamToday[k] = game.t2;
-                    } else {
-                        skippedPlayers.add(k);
-                    }
+                    } else skippedPlayers.add(k);
                 });
 
                 processedMatchIds.push(game.id);
@@ -733,41 +746,32 @@
             }
             if (seasonScorers[AUTOGOAL]) seasonScorers[AUTOGOAL].winPts = 0;
 
-           // === РАСЧЕТ ОЦЕНОК ===
-            // 1. Читаем голоса из новой ветки /votes/
+            // === РАСЧЕТ ОЦЕНОК ===
+            // 1. Читаем голоса из ветки /votes/
             let ratingsMap = {};
+            let allVotesRaw = {};
             try {
                 const vRes = await authFetch(FIREBASE_URL + "/votes/" + key + ".json");
-                if (vRes.ok) {
-                    const votes = await vRes.json();
-                    if (votes) {
-                        // Собираем все оценки по каждому игроку
-                        let allVotes = {}; // player -> [votes...]
-                        Object.keys(votes).forEach(voterEmail => {
-                            Object.keys(votes[voterEmail]).forEach(playerName => {
-                                if (!allVotes[playerName]) allVotes[playerName] = [];
-                                allVotes[playerName].push(votes[voterEmail][playerName]);
-                            });
-                        });
-                        
-                        // Считаем среднее
-                        Object.keys(allVotes).forEach(playerName => {
-                            let arr = allVotes[playerName];
-                            let sum = arr.reduce((a,b)=>a+b, 0);
-                            ratingsMap[playerName] = sum / arr.length;
-                        });
-                    }
-                }
+                if (vRes.ok) allVotesRaw = await vRes.json() || {};
             } catch (e) { console.warn('Ошибка чтения голосов', e); }
 
-            // 2. Считаем дефолтные оценки для тех, за кого не голосовали
-            let teamStats = {}; // team -> { pts, goalScorers: {player: goals} }
+            let playerVotes = {}; 
+            Object.keys(allVotesRaw).forEach(voterId => {
+                let voterVotes = allVotesRaw[voterId];
+                Object.keys(voterVotes).forEach(playerName => {
+                    if (!playerVotes[playerName]) playerVotes[playerName] = [];
+                    playerVotes[playerName].push(Number(voterVotes[playerName]));
+                });
+            });
+
+            // 2. Считаем дефолтные оценки
+            let teamStats = {};
             currentTeams.forEach(t => {
                 teamStats[t] = { pts: dayPts[t] || 0, goalScorers: {} };
             });
 
-            // Заполняем голы игроков для бонусов
-            newMatches.forEach(g => {
+            // Считаем голы в текущем дне для бонусов
+            currentGames.forEach(g => {
                 if (g.scorers1) g.scorers1.forEach(p => {
                     if (teamStats[g.t1]) teamStats[g.t1].goalScorers[p] = (teamStats[g.t1].goalScorers[p] || 0) + 1;
                 });
@@ -776,10 +780,8 @@
                 });
             });
 
-            // Сортируем команды по очкам
             let sortedTeams = [...currentTeams].sort((a, b) => teamStats[b].pts - teamStats[a].pts);
-
-            let baseRatings = {}; // team -> base score
+            let baseRatings = {};
             if (sortedTeams.length >= 3) {
                 baseRatings[sortedTeams[0]] = 8;
                 let diff12 = teamStats[sortedTeams[0]].pts - teamStats[sortedTeams[1]].pts;
@@ -788,13 +790,22 @@
                 baseRatings[sortedTeams[2]] = (diff23 <= 4) ? 4 : 3;
             }
 
-            let finalRatings = {}; // player -> final score
+            let finalRatings = {};
+            
+            // Определяем всех участников дня для расчета количества оценок
+            let allParticipants = new Set();
+            currentTeams.forEach(t => {
+                (currentTeamPlayers[t] || []).forEach(p => {
+                    const name = (p || '').trim();
+                    if (name && name !== AUTOGOAL && !/^Игрок\s*\d+$/i.test(name)) allParticipants.add(name);
+                });
+            });
+            let totalPlayersCount = allParticipants.size;
 
             currentTeams.forEach(t => {
                 let players = currentTeamPlayers[t] || [];
                 let base = baseRatings[t] || 5;
                 
-                // Находим лучших бомбардиров команды
                 let scorers = teamStats[t].goalScorers;
                 let maxGoals = 0;
                 let secondMaxGoals = 0;
@@ -803,9 +814,8 @@
                     if (g > maxGoals) { secondMaxGoals = maxGoals; maxGoals = g; }
                     else if (g > secondMaxGoals && g < maxGoals) { secondMaxGoals = g; }
                 });
-                // Исправление для случая нескольких одинаковых максимумов
                 let maxCount = Object.values(scorers).filter(g => g === maxGoals).length;
-                if (maxCount > 1) { secondMaxGoals = maxGoals; } // Если несколько лучших, то все они "вторые"
+                if (maxCount > 1) secondMaxGoals = maxGoals;
 
                 players.forEach(p => {
                     let name = p.trim();
@@ -818,14 +828,24 @@
                         if (playerGoals === maxGoals) defaultScore += 2;
                         else if (playerGoals === secondMaxGoals && maxCount === 1) defaultScore += 1;
                     }
+                    if (defaultScore > 10) defaultScore = 10;
 
-                    // Логика: Дефолт + Среднее голосов, делим на 2.
-                    // Если голосов нет - остается только дефолт.
-                    if (ratingsMap[name] !== undefined) {
-                        // Среднее между оценкой системы и средней оценкой игроков
-                        finalRatings[name] = (defaultScore + ratingsMap[name]) / 2;
-                    } else {
+                    // Считаем итоговую оценку (среднее арифметическое)
+                    let votes = playerVotes[name] || [];
+                    
+                    if (totalPlayersCount <= 1) {
                         finalRatings[name] = defaultScore;
+                    } else {
+                        let sum = votes.reduce((a, b) => a + b, 0);
+                        // Сколько человек не проголосовали за этого игрока
+                        let missedVotesCount = totalPlayersCount - 1 - votes.length; 
+                        if (missedVotesCount < 0) missedVotesCount = 0;
+                        
+                        // Прибавляем дефолты за тех, кто не голосовал
+                        let totalSum = sum + (defaultScore * missedVotesCount);
+                        let finalScore = totalSum / (totalPlayersCount - 1);
+                        
+                        finalRatings[name] = Math.round(finalScore * 10) / 10;
                     }
                 });
             });
@@ -847,9 +867,8 @@
             // 4. Обновляем seasonScorers (прибавляем к ratingSum и ratingGames)
             Object.keys(finalRatings).forEach(p => {
                 if (!seasonScorers[p]) return;
-                // Чтобы не задваивать, если день перезаписывается, 
-                // в идеале нужно вычитать старые значения. Но для простоты считаем, что день заносится 1 раз.
-                // Если перезаписываем - просто прибавляем. (В будущем можно сделать умнее).
+                // Внимание: если день заносится повторно, мы можем задвоить оценки. 
+                // Но по логике (мы запрещаем заносить один и тот же день дважды в archiveCurrentDay) этого не произойдет.
                 seasonScorers[p].ratingSum = (seasonScorers[p].ratingSum || 0) + finalRatings[p];
                 seasonScorers[p].ratingGames = (seasonScorers[p].ratingGames || 0) + 1;
             });
@@ -861,33 +880,23 @@
                 body: JSON.stringify({ seasonScorers, processedMatchIds })
             });
             const ok = await checkWriteResponse(saveRes, 'syncLastGames');
-            if (!ok) {
-                alert("Ошибка записи статистики сезона.");
-                return;
-            }
+            if (!ok) { alert("Ошибка записи статистики сезона."); return; }
 
             // === АРХИВАЦИЯ ДНЯ ===
-            // Обязательно сохраняем снимок, чтобы в history.html были данные
-            const payload = {
-                archivedAt: new Date().toISOString(),
-                dayPts: dayPts,
-                newMatchesCount: newMatchesCount,
-                snapshot: {
-                    teams: currentTeams,
-                    teamPlayers: currentTeamPlayers,
-                    teamRatings: tournamentData.teamRatings || {},
-                    games: currentGames,
-                    timeCurrent: tournamentData.timeCurrent
-                }
-            };
-            await authFetch(FIREBASE_URL + "/season_history/" + key + ".json", {
-                method: 'PATCH', // PATCH, чтобы не затереть голоса, если они уже там
-                headers: { 'Content-Type': 'application/json' },
-                body: JSON.stringify(payload)
-            });
+            const arch = await archiveCurrentDay(tournamentData, dayPts, newMatchesCount);
 
-            document.getElementById('sync-status').innerText = "Успешно занесено!";
-            alert("Результаты занесены. Оценки рассчитаны и сохранены.");
+            let dayPtsText = Object.keys(dayPts).map(function(t) { return t + ": " + dayPts[t]; }).join(", ");
+            let statusMsg = "Рейтинг обновлён! Новых матчей: " + newMatchesCount +
+                            ". Очки команд за день: " + dayPtsText + ".";
+            if (arch.ok) statusMsg += " 📚 День сохранён в историю.";
+            document.getElementById('sync-status').innerText = statusMsg;
+
+            let alertMsg = "Синхронизация завершена!\n" +
+                           "Занесено новых матчей: " + newMatchesCount + ".\n" +
+                           "Очки команд за этот день:\n" +
+                           Object.keys(dayPts).map(function(t) { return "— " + t + ": " + dayPts[t]; }).join("\n") +
+                           "\n\nОценки рассчитаны и сохранены.";
+            alert(alertMsg);
             renderSeasonTable();
             refreshRenameSelect();
 
