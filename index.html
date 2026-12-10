@@ -819,9 +819,11 @@
                         else if (playerGoals === secondMaxGoals && maxCount === 1) defaultScore += 1;
                     }
 
-                    // Если есть голоса - берем среднее, иначе дефолт
+                    // Логика: Дефолт + Среднее голосов, делим на 2.
+                    // Если голосов нет - остается только дефолт.
                     if (ratingsMap[name] !== undefined) {
-                        finalRatings[name] = ratingsMap[name];
+                        // Среднее между оценкой системы и средней оценкой игроков
+                        finalRatings[name] = (defaultScore + ratingsMap[name]) / 2;
                     } else {
                         finalRatings[name] = defaultScore;
                     }
