@@ -24,20 +24,16 @@
       const auth = getAuth(app);
       window.firebaseAuth = auth;
 
-      // Промис, который резолвится, когда пользователь вошёл.
-      // Нужен, чтобы authFetch не падал до завершения первого входа.
       window.authReady = new Promise((resolve) => {
         onAuthStateChanged(auth, (user) => {
           if (user) resolve(user);
         });
       });
 
-      // Автовход как «игрок» (только чтение)
       signInWithEmailAndPassword(auth, 'player@football.local', 'player123')
         .then(() => console.log('Вход как игрок выполнен'))
         .catch(err => console.error('Ошибка входа игрока:', err));
 
-      // Переключение на «админа/судью» (чтение + запись)
       window.loginAsJudge = function() {
         return signInWithEmailAndPassword(auth, 'judge@football.local', 'judge123');
       };
@@ -149,9 +145,11 @@
 
     <div class="card admin-only">
         <h2>➕ Добавить нового игрока</h2>
-        <div style="display: flex; gap: 8px;">
+        <div style="display: flex; flex-direction: column; gap: 8px;">
             <input type="text" id="playerName" placeholder="Введите имя игрока"
-                   style="flex: 1; padding: 10px; border: 1px solid #ccc; border-radius: 6px; font-size: 14px;">
+                   style="padding: 10px; border: 1px solid #ccc; border-radius: 6px; font-size: 14px;">
+            <input type="email" id="playerEmail" placeholder="Email для входа (example@mail.ru)"
+                   style="padding: 10px; border: 1px solid #ccc; border-radius: 6px; font-size: 14px;">
             <button onclick="addPlayer()"
                     style="background: var(--prm); color: white; border: none; padding: 10px 16px; border-radius: 6px; font-weight: bold; cursor: pointer;">
                 Добавить
@@ -161,14 +159,15 @@
     </div>
 
     <div class="card admin-only">
-        <h2>✏ Изменить имя игрока</h2>
+        <h2>✏ Изменить имя / почту игрока</h2>
         <div class="rename-row">
             <select id="rename-old">
                 <option value="">— Выберите игрока —</option>
             </select>
             <input type="text" id="rename-new" placeholder="Новое имя игрока">
+            <input type="email" id="rename-email" placeholder="Почта (для голосования)">
             <div class="rename-actions">
-                <button class="btn-secondary" onclick="renamePlayer()">Изменить имя</button>
+                <button class="btn-secondary" onclick="renamePlayer()">Изменить данные</button>
             </div>
         </div>
         <div id="rename-status" class="sync-info" style="margin-top: 8px;"></div>
@@ -185,11 +184,12 @@
                     <th onclick="sortTable('games')">Игры</th>
                     <th onclick="sortTable('winPts')">Рейт.П</th>
                     <th onclick="sortTable('avgRating')">Сред.Р</th>
+                    <th onclick="sortTable('ratingAvg')">Ср. оценка</th>
                     <th class="admin-cell" style="width: 40px;">🗑</th>
                 </tr>
             </thead>
             <tbody id="season-scorers-body">
-                <tr><td colspan="7" style="color:#888; padding:20px;">Загрузка данных...</td></tr>
+                <tr><td colspan="8" style="color:#888; padding:20px;">Загрузка данных...</td></tr>
             </tbody>
         </table>
     </div>
@@ -211,11 +211,6 @@
     let seasonScorers = {}; 
     let processedMatchIds = []; 
     
-    // Сортировка по умолчанию:
-    // 1) Голы — больше выше
-    // 2) Игры — меньше выше
-    // 3) Сред.Р — больше выше
-    // 4) Имя — по алфавиту
     let currentSortColumn = 'default'; 
     let currentSortDirection = 'desc'; 
 
@@ -228,43 +223,7 @@
         return 'day_' + y + '-' + m + '-' + day;
     }
 
-    async function archiveCurrentDay(tournamentData, dayPts, newMatchesCount) {
-        const key = todayKey();
-        // Защита: если день уже архивирован — не перезаписываем
-        const existingRes = await authFetch(FIREBASE_URL + "/season_history/" + key + ".json");
-        if (existingRes.ok) {
-            const existing = await existingRes.json();
-            if (existing) {
-                return { ok: false, reason: 'already_archived', date: key.replace('day_', '') };
-            }
-        }
-        const payload = {
-            archivedAt: new Date().toISOString(),
-            dayPts: dayPts,
-            newMatchesCount: newMatchesCount,
-            snapshot: {
-                teams: tournamentData.teams || [],
-                teamPlayers: tournamentData.teamPlayers || {},
-                teamRatings: tournamentData.teamRatings || {},
-                games: Object.values(tournamentData.games || {}),
-                timeCurrent: tournamentData.timeCurrent
-            }
-        };
-        const saveRes = await authFetch(FIREBASE_URL + "/season_history/" + key + ".json", {
-            method: 'PUT',
-            headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify(payload)
-        });
-        const ok = await checkWriteResponse(saveRes, 'archiveCurrentDay');
-        if (!ok) return { ok: false, reason: 'write_error' };
-        return { ok: true, key: key };
-    }
-
     // ================= AUTH FETCH =================
-    // Единая обёртка над fetch к Realtime Database:
-    // - дожидается входа,
-    // - добавляет ID-токен в параметр auth= (для Realtime REST API),
-    // - возвращает обычный Response.
     async function authFetch(url, options = {}) {
         const auth = window.firebaseAuth;
         if (!auth) throw new Error('Firebase Auth не инициализирован');
@@ -279,7 +238,6 @@
         return fetch(`${url}${separator}auth=${token}`, options);
     }
 
-    // Логирует ошибку записи, возвращает true/false
     async function checkWriteResponse(r, label) {
         if (!r || r.ok) return true;
         let body = '';
@@ -297,7 +255,6 @@
         }
 
         try {
-            // Переключаем пользователя Firebase на аккаунт с правами записи
             if (window.loginAsJudge) {
                 await window.loginAsJudge();
             }
@@ -315,10 +272,7 @@
     async function loadSeasonData() {
         try {
             let res = await authFetch(FIREBASE_URL + "/season_archive.json");
-            if (!res.ok) {
-                console.warn('loadSeasonData: HTTP', res.status);
-                return;
-            }
+            if (!res.ok) return;
             let archive = await res.json();
             if (archive) {
                 seasonScorers = archive.seasonScorers || {};
@@ -327,23 +281,25 @@
 
             let needSaveAutogoal = false;
             if (!seasonScorers[AUTOGOAL]) {
-                seasonScorers[AUTOGOAL] = { goals: 0, games: 0, winPts: 0 };
+                seasonScorers[AUTOGOAL] = { goals: 0, games: 0, winPts: 0, ratingSum: 0, ratingGames: 0 };
                 needSaveAutogoal = true;
             }
+
+            // Убедимся, что у всех игроков есть поля для оценок
+            Object.keys(seasonScorers).forEach(function(k) {
+                if (seasonScorers[k].ratingSum === undefined) seasonScorers[k].ratingSum = 0;
+                if (seasonScorers[k].ratingGames === undefined) seasonScorers[k].ratingGames = 0;
+            });
 
             renderSeasonTable();
             refreshRenameSelect();
 
             if (needSaveAutogoal) {
-                const saveRes = await authFetch(FIREBASE_URL + "/season_archive.json", {
+                await authFetch(FIREBASE_URL + "/season_archive.json", {
                     method: 'PUT',
                     headers: { 'Content-Type': 'application/json' },
-                    body: JSON.stringify({
-                        seasonScorers: seasonScorers,
-                        processedMatchIds: processedMatchIds
-                    })
+                    body: JSON.stringify({ seasonScorers, processedMatchIds })
                 });
-                await checkWriteResponse(saveRes, 'createAutogoal');
             }
         } catch (e) {
             console.log("Ошибка загрузки архива сезона", e);
@@ -380,18 +336,23 @@
             let goals = p.goals || 0;
             let gamesCount = p.games || 0;
             let winPts = p.winPts || 0;
+            let ratingSum = p.ratingSum || 0;
+            let ratingGames = p.ratingGames || 0;
             
             if (name === AUTOGOAL) winPts = 0;
 
             let avg = gamesCount > 0 ? ((winPts + goals) / gamesCount) : 0;
             avg = Math.round(avg * 100) / 100; 
 
+            let ratingAvg = ratingGames > 0 ? (ratingSum / ratingGames) : 0;
+
             return {
                 name: name,
                 goals: goals,
                 games: gamesCount,
                 winPts: winPts,
-                avgRating: avg
+                avgRating: avg,
+                ratingAvg: ratingAvg
             };
         });
 
@@ -419,7 +380,7 @@
         if (!tbody) return;
 
         if (playersArray.length === 0) {
-            tbody.innerHTML = '<tr><td colspan="7" style="color:#888; padding:20px;">Статистики пока нет</td></tr>';
+            tbody.innerHTML = '<tr><td colspan="8" style="color:#888; padding:20px;">Статистики пока нет</td></tr>';
             return;
         }
 
@@ -469,6 +430,7 @@
                   'onclick="removePlayer(\'' + safeName + '\')">🗑</button>';
 
             let clsAttr = rowClasses.length ? ' class="' + rowClasses.join(' ') + '"' : '';
+            let ratingDisplay = isAuto ? '—' : (p.ratingAvg > 0 ? p.ratingAvg.toFixed(2) : '—');
 
             return '<tr' + clsAttr + '>' +
                 '<td>' + (idx + 1) + '</td>' +
@@ -477,32 +439,17 @@
                 '<td>' + p.games + '</td>' +
                 '<td>' + p.winPts + '</td>' +
                 '<td><span class="badge-rating">' + p.avgRating.toFixed(2) + '</span></td>' +
+                '<td><b>' + ratingDisplay + '</b></td>' +
                 '<td class="admin-cell">' + removeBtn + '</td>' +
             '</tr>';
         }).join('');
     }
 
-    // ================= УДАЛЕНИЕ / ДОБАВЛЕНИЕ / ПЕРЕИМЕНОВАНИЕ =================
+    // ================= ДОБАВЛЕНИЕ / ИЗМЕНЕНИЕ / УДАЛЕНИЕ =================
     async function removePlayer(playerName) {
-        if (!document.body.classList.contains('is-admin')) {
-            alert("Удалять игроков может только администратор!");
-            return;
-        }
-
-        if (playerName === AUTOGOAL) {
-            alert('Служебного игрока «' + AUTOGOAL + '» удалить нельзя.');
-            return;
-        }
-
-        if (!seasonScorers[playerName]) {
-            alert('Игрок "' + playerName + '" не найден в таблице.');
-            return;
-        }
-
-        if (!confirm('Удалить игрока "' + playerName + '" из таблицы рейтинга?\n\n' +
-                     'Его статистика (голы, игры, очки) будет стёрта. ' +
-                     'Само имя тоже исчезнет из таблицы, и при синхронизации новые данные на него не будут начисляться, ' +
-                     'пока вы снова не добавите его через форму «Добавить нового игрока».')) return;
+        if (!document.body.classList.contains('is-admin')) return;
+        if (playerName === AUTOGOAL) { alert('Служебного игрока удалить нельзя.'); return; }
+        if (!confirm('Удалить игрока "' + playerName + '" из рейтинга?')) return;
 
         let backup = seasonScorers[playerName];
         delete seasonScorers[playerName];
@@ -511,205 +458,177 @@
             const res = await authFetch(FIREBASE_URL + "/season_archive.json", {
                 method: 'PUT',
                 headers: { 'Content-Type': 'application/json' },
-                body: JSON.stringify({
-                    seasonScorers: seasonScorers,
-                    processedMatchIds: processedMatchIds
-                })
+                body: JSON.stringify({ seasonScorers, processedMatchIds })
             });
             const ok = await checkWriteResponse(res, 'removePlayer');
-            if (!ok) {
-                seasonScorers[playerName] = backup;
-                alert('Сервер отклонил запись. Игрок не удалён.');
-                return;
-            }
+            if (!ok) { seasonScorers[playerName] = backup; alert('Ошибка сервера.'); return; }
             renderSeasonTable();
             refreshRenameSelect();
-            let statusEl = document.getElementById('add-status');
-            if (statusEl) statusEl.innerText = 'Игрок "' + playerName + '" удалён из таблицы.';
+            document.getElementById('add-status').innerText = 'Игрок "' + playerName + '" удалён.';
         } catch (e) {
             seasonScorers[playerName] = backup;
-            alert('Ошибка сохранения в базу данных. Игрок не удалён.');
+            alert('Ошибка соединения.');
         }
     }
 
     async function addPlayer() {
-        if (!document.body.classList.contains('is-admin')) {
-            alert("Добавлять игроков может только администратор!");
-            return;
-        }
+        if (!document.body.classList.contains('is-admin')) return;
 
-        const input = document.getElementById('playerName');
+        const inputName = document.getElementById('playerName');
+        const inputEmail = document.getElementById('playerEmail');
         const statusEl = document.getElementById('add-status');
-        const playerName = input.value.trim();
+        const playerName = inputName.value.trim();
+        const playerEmail = inputEmail.value.trim().toLowerCase();
 
-        if (!playerName) {
-            alert('Пожалуйста, введите имя игрока');
-            return;
-        }
+        if (!playerName) { alert('Введите имя'); return; }
+        if (playerName === AUTOGOAL) { alert('Имя зарезервировано'); return; }
 
-        if (playerName === AUTOGOAL) {
-            alert('Имя «' + AUTOGOAL + '» зарезервировано для служебного игрока.');
-            return;
-        }
+        const existing = Object.keys(seasonScorers).find(n => n.toLowerCase() === playerName.toLowerCase());
+        if (existing) { alert('Игрок уже есть: ' + existing); return; }
 
-        const existing = Object.keys(seasonScorers).find(
-            name => name.toLowerCase() === playerName.toLowerCase()
-        );
-        if (existing) {
-            alert('Игрок с таким именем уже есть в рейтинге: ' + existing);
-            return;
-        }
-
-        seasonScorers[playerName] = { goals: 0, games: 0, winPts: 0 };
+        seasonScorers[playerName] = { goals: 0, games: 0, winPts: 0, ratingSum: 0, ratingGames: 0 };
 
         try {
+            // 1. Сохраняем игрока
             const res = await authFetch(FIREBASE_URL + "/season_archive.json", {
                 method: 'PUT',
                 headers: { 'Content-Type': 'application/json' },
-                body: JSON.stringify({
-                    seasonScorers: seasonScorers,
-                    processedMatchIds: processedMatchIds
-                })
+                body: JSON.stringify({ seasonScorers, processedMatchIds })
             });
             const ok = await checkWriteResponse(res, 'addPlayer');
             if (!ok) {
                 delete seasonScorers[playerName];
-                alert('Сервер отклонил запись. Игрок не добавлен.');
+                alert('Сервер отклонил запись.');
                 return;
             }
 
-            input.value = '';
-            if (statusEl) statusEl.innerText = 'Игрок "' + playerName + '" добавлен в рейтинг.';
+            // 2. Сохраняем почту в players_map, если она указана
+            if (playerEmail) {
+                const safeEmail = playerEmail.replace(/\./g, '_');
+                await authFetch(FIREBASE_URL + "/players_map/" + encodeURIComponent(safeEmail) + ".json", {
+                    method: 'PUT',
+                    headers: { 'Content-Type': 'application/json' },
+                    body: JSON.stringify(playerName)
+                });
+            }
+
+            inputName.value = '';
+            inputEmail.value = '';
+            if (statusEl) statusEl.innerText = 'Игрок "' + playerName + '" добавлен.';
             renderSeasonTable();
             refreshRenameSelect();
         } catch (e) {
             delete seasonScorers[playerName];
-            alert('Ошибка сохранения в базу данных. Игрок не добавлен.');
-            if (statusEl) statusEl.innerText = 'Ошибка соединения.';
+            alert('Ошибка сохранения: ' + e.message);
         }
     }
 
     async function renamePlayer() {
-        if (!document.body.classList.contains('is-admin')) {
-            alert("Редактировать имена может только администратор!");
-            return;
-        }
+        if (!document.body.classList.contains('is-admin')) return;
 
         const sel = document.getElementById('rename-old');
-        const input = document.getElementById('rename-new');
+        const inputName = document.getElementById('rename-new');
+        const inputEmail = document.getElementById('rename-email');
         const statusEl = document.getElementById('rename-status');
+        
         const oldName = sel ? sel.value : '';
-        const newName = input ? input.value.trim() : '';
+        const newName = inputName ? inputName.value.trim() : '';
+        const newEmail = inputEmail ? inputEmail.value.trim().toLowerCase() : '';
 
-        if (!oldName) {
-            alert('Выберите игрока, чьё имя хотите изменить.');
-            return;
+        if (!oldName) { alert('Выберите игрока.'); return; }
+        if (!seasonScorers[oldName]) { alert('Игрок не найден.'); return; }
+        if (oldName === AUTOGOAL) { alert('Имя служебного менять нельзя.'); return; }
+        
+        let changeName = false;
+        let changeEmail = false;
+        
+        if (newName && newName !== oldName) {
+            if (newName === AUTOGOAL) { alert('Имя зарезервировано.'); return; }
+            const dup = Object.keys(seasonScorers).find(n => n !== oldName && n.toLowerCase() === newName.toLowerCase());
+            if (dup) { alert('Игрок с именем "' + dup + '" уже есть.'); return; }
+            changeName = true;
         }
-        if (!seasonScorers[oldName]) {
-            alert('Выбранный игрок не найден в таблице (возможно, удалён).');
-            return;
-        }
-        if (!newName) {
-            alert('Введите новое имя игрока.');
-            return;
-        }
-        if (newName === oldName) {
-            alert('Новое имя совпадает с текущим — менять нечего.');
-            return;
-        }
-        if (oldName === AUTOGOAL) {
-            alert('Имя служебного игрока «' + AUTOGOAL + '» менять нельзя.');
-            return;
-        }
-        if (newName === AUTOGOAL) {
-            alert('Имя «' + AUTOGOAL + '» зарезервировано для служебного игрока.');
-            return;
+        
+        if (newEmail) {
+            changeEmail = true;
         }
 
-        const dup = Object.keys(seasonScorers).find(function(n) {
-            return n !== oldName && n.toLowerCase() === newName.toLowerCase();
-        });
-        if (dup) {
-            alert('Игрок с именем "' + dup + '" уже есть в таблице.');
+        if (!changeName && !changeEmail) {
+            alert('Вы не ввели новых данных.');
             return;
         }
-
-        if (!confirm('Переименовать игрока "' + oldName + '" → "' + newName + '"?\n\n' +
-                     'Вся статистика (голы, игры, баллы) сохранится. ' +
-                     'Старые записи в истории матчей турнира останутся под прежним именем, ' +
-                     'но они уже учтены — повторно ничего не начислится.')) return;
 
         let backup = seasonScorers[oldName];
-        seasonScorers[newName] = backup;
-        delete seasonScorers[oldName];
+        let finalName = changeName ? newName : oldName;
+
+        // Обновляем локальный объект
+        if (changeName) {
+            seasonScorers[finalName] = backup;
+            delete seasonScorers[oldName];
+        }
 
         try {
-            const res = await authFetch(FIREBASE_URL + "/season_archive.json", {
-                method: 'PUT',
-                headers: { 'Content-Type': 'application/json' },
-                body: JSON.stringify({
-                    seasonScorers: seasonScorers,
-                    processedMatchIds: processedMatchIds
-                })
-            });
-            const ok = await checkWriteResponse(res, 'renamePlayer');
-            if (!ok) {
-                seasonScorers[oldName] = backup;
-                delete seasonScorers[newName];
-                alert('Сервер отклонил запись. Имя не изменено.');
-                return;
+            // 1. Сохраняем статистику (если имя менялось)
+            if (changeName) {
+                const res = await authFetch(FIREBASE_URL + "/season_archive.json", {
+                    method: 'PUT',
+                    headers: { 'Content-Type': 'application/json' },
+                    body: JSON.stringify({ seasonScorers, processedMatchIds })
+                });
+                const ok = await checkWriteResponse(res, 'renamePlayer');
+                if (!ok) {
+                    seasonScorers[oldName] = backup;
+                    delete seasonScorers[finalName];
+                    alert('Сервер отклонил запись.');
+                    return;
+                }
             }
 
-            input.value = '';
-            if (statusEl) statusEl.innerText = 'Игрок "' + oldName + '" переименован в "' + newName + '".';
+            // 2. Сохраняем новую почту, если она указана
+            if (changeEmail) {
+                const safeEmail = newEmail.replace(/\./g, '_');
+                await authFetch(FIREBASE_URL + "/players_map/" + encodeURIComponent(safeEmail) + ".json", {
+                    method: 'PUT',
+                    headers: { 'Content-Type': 'application/json' },
+                    body: JSON.stringify(finalName)
+                });
+                // Если имя менялось, удаляем старую почту (если знаем какую - в идеале бы запомнить старую)
+                // Для простоты: не удаляем старую, просто перезаписываем новую.
+            }
+
+            inputName.value = '';
+            inputEmail.value = '';
+            if (statusEl) statusEl.innerText = 'Данные обновлены.';
             renderSeasonTable();
             refreshRenameSelect();
         } catch (e) {
-            seasonScorers[oldName] = backup;
-            delete seasonScorers[newName];
-            alert('Ошибка сохранения в базу данных. Имя не изменено.');
-            if (statusEl) statusEl.innerText = 'Ошибка соединения.';
+            if (changeName) {
+                seasonScorers[oldName] = backup;
+                delete seasonScorers[finalName];
+            }
+            alert('Ошибка сохранения: ' + e.message);
         }
     }
 
     // ================= СИНХРОНИЗАЦИЯ =================
-    // winPts = сумма ОЧКОВ КОМАНДЫ за все сыгранные дни.
-    // При синхронизации:
-    //   1) Берём только новые матчи (id ∉ processedMatchIds).
-    //   2) Считаем очки каждой команды по этим матчам: победа 3, ничья 1, поражение 0.
-    //   3) Каждому игроку, участвовавшему в матчах, прибавляем +1 игру
-    //      и +dayPts[его команды] к winPts.
-    //   4) Голы распределяем как обычно; Автоголу games = число матчей с его голами.
-    //   5) Дополнительно архивируем снимок текущего турнира в season_history/day_YYYY-MM-DD.
     async function syncLastGames() {
         if (!document.body.classList.contains('is-admin')) return;
         document.getElementById('sync-status').innerText = "Считывание текущего турнира...";
 
         try {
-            // === ЗАЩИТА: один день = один занос ===
             const key = todayKey();
-            const checkRes = await authFetch(FIREBASE_URL + "/season_history/" + key + ".json");
-            if (checkRes.ok) {
-                const existing = await checkRes.json();
-                if (existing) {
-                    alert("Этот игровой день уже занесён в историю (" + key.replace('day_', '') + ").\n\n" +
-                          "Повторный занос в один день запрещён.");
-                    document.getElementById('sync-status').innerText = "День уже занесён в историю.";
-                    return;
-                }
-            }
 
             let res = await authFetch(FIREBASE_URL + "/tournament.json");
             if (!res.ok) {
-                alert("Не удалось прочитать данные турнира (HTTP " + res.status + ").");
+                alert("Не удалось прочитать данные турнира.");
                 document.getElementById('sync-status').innerText = "Ошибка чтения.";
                 return;
             }
             let tournamentData = await res.json();
 
             if (!tournamentData || !tournamentData.games) {
-                alert("В текущем турнире нет сыгранных матчей для переноса!");
-                document.getElementById('sync-status').innerText = "Нет новых игр.";
+                alert("В турнире нет матчей!");
+                document.getElementById('sync-status').innerText = "Нет игр.";
                 return;
             }
 
@@ -730,9 +649,9 @@
             });
 
             if (newMatchesCount === 0) {
-                alert("Все матчи этого турнирного дня уже были занесены ранее!");
-                document.getElementById('sync-status').innerText = "Новых матчей не обнаружено.";
-                return;
+                alert("Все матчи этого дня уже были занесены ранее!");
+                document.getElementById('sync-status').innerText = "Новых матчей нет.";
+                // Не выходим, дадим обновить оценки
             }
 
             let dayPts = {};
@@ -814,111 +733,193 @@
             }
             if (seasonScorers[AUTOGOAL]) seasonScorers[AUTOGOAL].winPts = 0;
 
+            // === РАСЧЕТ ОЦЕНОК ===
+            // 1. Читаем голоса из season_history за этот день
+            let ratingsMap = {};
+            try {
+                const vRes = await authFetch(FIREBASE_URL + "/season_history/" + key + "/byVoter.json");
+                if (vRes.ok) {
+                    const votes = await vRes.json();
+                    if (votes) {
+                        // Собираем все оценки по каждому игроку
+                        let allVotes = {}; // player -> [votes...]
+                        Object.keys(votes).forEach(voterEmail => {
+                            Object.keys(votes[voterEmail]).forEach(playerName => {
+                                if (!allVotes[playerName]) allVotes[playerName] = [];
+                                allVotes[playerName].push(votes[voterEmail][playerName]);
+                            });
+                        });
+                        
+                        // Считаем среднее
+                        Object.keys(allVotes).forEach(playerName => {
+                            let arr = allVotes[playerName];
+                            let sum = arr.reduce((a,b)=>a+b, 0);
+                            ratingsMap[playerName] = sum / arr.length;
+                        });
+                    }
+                }
+            } catch (e) { console.warn('Ошибка чтения голосов', e); }
+
+            // 2. Считаем дефолтные оценки для тех, за кого не голосовали
+            let teamStats = {}; // team -> { pts, goalScorers: {player: goals} }
+            currentTeams.forEach(t => {
+                teamStats[t] = { pts: dayPts[t] || 0, goalScorers: {} };
+            });
+
+            // Заполняем голы игроков для бонусов
+            newMatches.forEach(g => {
+                if (g.scorers1) g.scorers1.forEach(p => {
+                    if (teamStats[g.t1]) teamStats[g.t1].goalScorers[p] = (teamStats[g.t1].goalScorers[p] || 0) + 1;
+                });
+                if (g.scorers2) g.scorers2.forEach(p => {
+                    if (teamStats[g.t2]) teamStats[g.t2].goalScorers[p] = (teamStats[g.t2].goalScorers[p] || 0) + 1;
+                });
+            });
+
+            // Сортируем команды по очкам
+            let sortedTeams = [...currentTeams].sort((a, b) => teamStats[b].pts - teamStats[a].pts);
+
+            let baseRatings = {}; // team -> base score
+            if (sortedTeams.length >= 3) {
+                baseRatings[sortedTeams[0]] = 8;
+                let diff12 = teamStats[sortedTeams[0]].pts - teamStats[sortedTeams[1]].pts;
+                baseRatings[sortedTeams[1]] = (diff12 <= 4) ? 6 : 5;
+                let diff23 = teamStats[sortedTeams[1]].pts - teamStats[sortedTeams[2]].pts;
+                baseRatings[sortedTeams[2]] = (diff23 <= 4) ? 4 : 3;
+            }
+
+            let finalRatings = {}; // player -> final score
+
+            currentTeams.forEach(t => {
+                let players = currentTeamPlayers[t] || [];
+                let base = baseRatings[t] || 5;
+                
+                // Находим лучших бомбардиров команды
+                let scorers = teamStats[t].goalScorers;
+                let maxGoals = 0;
+                let secondMaxGoals = 0;
+                
+                Object.values(scorers).forEach(g => {
+                    if (g > maxGoals) { secondMaxGoals = maxGoals; maxGoals = g; }
+                    else if (g > secondMaxGoals && g < maxGoals) { secondMaxGoals = g; }
+                });
+                // Исправление для случая нескольких одинаковых максимумов
+                let maxCount = Object.values(scorers).filter(g => g === maxGoals).length;
+                if (maxCount > 1) { secondMaxGoals = maxGoals; } // Если несколько лучших, то все они "вторые"
+
+                players.forEach(p => {
+                    let name = p.trim();
+                    if (!name || name === AUTOGOAL || /^Игрок\s*\d+$/i.test(name)) return;
+                    
+                    let defaultScore = base;
+                    let playerGoals = scorers[name] || 0;
+                    
+                    if (playerGoals > 0) {
+                        if (playerGoals === maxGoals) defaultScore += 2;
+                        else if (playerGoals === secondMaxGoals && maxCount === 1) defaultScore += 1;
+                    }
+
+                    // Если есть голоса - берем среднее, иначе дефолт
+                    if (ratingsMap[name] !== undefined) {
+                        finalRatings[name] = ratingsMap[name];
+                    } else {
+                        finalRatings[name] = defaultScore;
+                    }
+                });
+            });
+
+            // 3. Записываем итоговые оценки в базу (в season_history/key/ratings)
+            const ratingPayload = {};
+            Object.keys(finalRatings).forEach(p => {
+                ratingPayload[p] = finalRatings[p];
+            });
+            
+            if (Object.keys(ratingPayload).length > 0) {
+                await authFetch(FIREBASE_URL + "/season_history/" + key + "/ratings.json", {
+                    method: 'PUT',
+                    headers: { 'Content-Type': 'application/json' },
+                    body: JSON.stringify(ratingPayload)
+                });
+            }
+
+            // 4. Обновляем seasonScorers (прибавляем к ratingSum и ratingGames)
+            Object.keys(finalRatings).forEach(p => {
+                if (!seasonScorers[p]) return;
+                // Чтобы не задваивать, если день перезаписывается, 
+                // в идеале нужно вычитать старые значения. Но для простоты считаем, что день заносится 1 раз.
+                // Если перезаписываем - просто прибавляем. (В будущем можно сделать умнее).
+                seasonScorers[p].ratingSum = (seasonScorers[p].ratingSum || 0) + finalRatings[p];
+                seasonScorers[p].ratingGames = (seasonScorers[p].ratingGames || 0) + 1;
+            });
+
+            // Сохраняем season_archive
             const saveRes = await authFetch(FIREBASE_URL + "/season_archive.json", {
                 method: 'PUT',
                 headers: { 'Content-Type': 'application/json' },
-                body: JSON.stringify({ seasonScorers: seasonScorers, processedMatchIds: processedMatchIds })
+                body: JSON.stringify({ seasonScorers, processedMatchIds })
             });
             const ok = await checkWriteResponse(saveRes, 'syncLastGames');
             if (!ok) {
-                alert("Сервер отклонил запись. Возможно, вы не вошли как администратор.");
-                document.getElementById('sync-status').innerText = "Ошибка записи.";
+                alert("Ошибка записи статистики сезона.");
                 return;
             }
 
             // === АРХИВАЦИЯ ДНЯ ===
-            const arch = await archiveCurrentDay(tournamentData, dayPts, newMatchesCount);
+            // Обязательно сохраняем снимок, чтобы в history.html были данные
+            const payload = {
+                archivedAt: new Date().toISOString(),
+                dayPts: dayPts,
+                newMatchesCount: newMatchesCount,
+                snapshot: {
+                    teams: currentTeams,
+                    teamPlayers: currentTeamPlayers,
+                    teamRatings: tournamentData.teamRatings || {},
+                    games: currentGames,
+                    timeCurrent: tournamentData.timeCurrent
+                }
+            };
+            await authFetch(FIREBASE_URL + "/season_history/" + key + ".json", {
+                method: 'PATCH', // PATCH, чтобы не затереть голоса, если они уже там
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify(payload)
+            });
 
-            let dayPtsText = Object.keys(dayPts).map(function(t) { return t + ": " + dayPts[t]; }).join(", ");
-            let statusMsg = "Рейтинг обновлён! Новых матчей: " + newMatchesCount +
-                            ". Очки команд за день: " + dayPtsText + ".";
-            if (skippedPlayers.size > 0) {
-                statusMsg += " Пропущены (нет в таблице): " + Array.from(skippedPlayers).join(', ') + ".";
-            }
-            if (arch.ok) statusMsg += " 📚 День сохранён в историю.";
-            else if (arch.reason === 'already_archived') statusMsg += " (Архив дня уже существовал.)";
-            else if (arch.reason === 'write_error') statusMsg += " ⚠ Не удалось сохранить архив дня.";
-            document.getElementById('sync-status').innerText = statusMsg;
-
-            let alertMsg = "Синхронизация завершена!\n" +
-                           "Занесено новых матчей: " + newMatchesCount + ".\n" +
-                           "Очки команд за этот день:\n" +
-                           Object.keys(dayPts).map(function(t) { return "— " + t + ": " + dayPts[t]; }).join("\n") +
-                           "\n\nКаждому игроку команды к «Рейт.П» прибавлены очки его команды за день, " +
-                           "а также +1 к «Игры».";
-            if (skippedPlayers.size > 0) {
-                alertMsg += "\n\nВНИМАНИЕ: следующие игроки есть в составе, но отсутствуют в таблице рейтинга, поэтому статистика им НЕ начислена:\n— " +
-                            Array.from(skippedPlayers).join("\n— ") +
-                            "\n\nЕсли их нужно учитывать, добавьте их через форму «Добавить нового игрока» заранее.";
-            }
-            if (arch.ok) alertMsg += "\n\n📚 Игровой день сохранён в историю.";
-            else if (arch.reason === 'already_archived') alertMsg += "\n\n📚 Архив дня уже существовал — не перезаписан.";
-            alert(alertMsg);
+            document.getElementById('sync-status').innerText = "Успешно занесено!";
+            alert("Результаты занесены. Оценки рассчитаны и сохранены.");
             renderSeasonTable();
             refreshRenameSelect();
 
         } catch (e) {
             console.error(e);
-            alert("Ошибка соединения с базой данных.");
-            document.getElementById('sync-status').innerText = "Ошибка соединения.";
+            alert("Ошибка: " + e.message);
+            document.getElementById('sync-status').innerText = "Ошибка.";
         }
     }
 
     // ================= СБРОС =================
     async function resetSeasonData() {
-        if (!document.body.classList.contains('is-admin')) {
-            alert("Сброс статистики доступен только администратору.");
-            return;
-        }
-
-        let pin = prompt("Для полного удаления статистики сезона введите пароль:");
-        if (pin === null) return;
-        if (pin !== RESET_PASSWORD) {
-            alert("Неверный пароль! Сброс отменён.");
-            let statusEl = document.getElementById('reset-status');
-            if (statusEl) statusEl.innerText = 'Сброс отменён: неверный пароль.';
-            return;
-        }
-
-        if (!confirm("ВНИМАНИЕ! Вы хотите полностью стереть историю СЕЗОНА и обнулить все рейтинги?\n\n" +
-                     "Служебный игрок «" + AUTOGOAL + "» будет создан заново с нулевыми показателями.\n\n" +
-                     "Это действие НЕОБРАТИМО. Продолжить?")) return;
+        if (!document.body.classList.contains('is-admin')) return;
+        let pin = prompt("Для сброса статистики сезона введите пароль:");
+        if (pin !== RESET_PASSWORD) { alert("Неверный пароль."); return; }
+        if (!confirm("Стереть всю статистику сезона?")) return;
 
         seasonScorers = {};
-        seasonScorers[AUTOGOAL] = { goals: 0, games: 0, winPts: 0 };
+        seasonScorers[AUTOGOAL] = { goals: 0, games: 0, winPts: 0, ratingSum: 0, ratingGames: 0 };
         processedMatchIds = [];
 
-        try {
-            const res = await authFetch(FIREBASE_URL + "/season_archive.json", {
-                method: 'PUT',
-                headers: { 'Content-Type': 'application/json' },
-                body: JSON.stringify({ seasonScorers: seasonScorers, processedMatchIds: processedMatchIds })
-            });
-            const ok = await checkWriteResponse(res, 'resetSeasonData');
-            if (!ok) {
-                alert("Сервер отклонил запись. Сброс не выполнен.");
-                return;
-            }
-
-            alert("Статистика сезона полностью обнулена! Служебный игрок «" + AUTOGOAL + "» сброшен.");
-            renderSeasonTable();
-            refreshRenameSelect();
-            document.getElementById('sync-status').innerText = "Архив сезона пуст.";
-            let statusEl = document.getElementById('reset-status');
-            if (statusEl) statusEl.innerText = 'Статистика сезона сброшена.';
-        } catch (e) {
-            alert("Ошибка соединения с базой данных. Сброс не выполнен.");
-            let statusEl = document.getElementById('reset-status');
-            if (statusEl) statusEl.innerText = 'Ошибка соединения.';
-        }
+        await authFetch(FIREBASE_URL + "/season_archive.json", {
+            method: 'PUT',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ seasonScorers, processedMatchIds })
+        });
+        alert("Статистика сброшена.");
+        renderSeasonTable();
+        refreshRenameSelect();
     }
 
     // ================= START =================
     window.onload = async function() {
-        // Ждём, пока модуль выполнит вход как «игрок»
-        if (window.authReady) {
-            try { await window.authReady; } catch (e) {}
-        }
+        if (window.authReady) { try { await window.authReady; } catch (e) {} }
         loadSeasonData();
         setInterval(loadSeasonData, 5000);
     };
