@@ -208,11 +208,11 @@
     const AUTOGOAL = "Автогол";
     const RESET_PASSWORD = "88888";
 
-    let seasonScorers = {}; 
-    let processedMatchIds = []; 
-    
-    let currentSortColumn = 'default'; 
-    let currentSortDirection = 'desc'; 
+    let seasonScorers = {};
+    let processedMatchIds = []; // оставлен для совместимости структуры, в начислении НЕ используется
+
+    let currentSortColumn = 'default';
+    let currentSortDirection = 'desc';
 
     // ================= АРХИВАЦИЯ ДНЯ В ИСТОРИЮ =================
     function todayKey() {
@@ -223,20 +223,12 @@
         return 'day_' + y + '-' + m + '-' + day;
     }
 
-    async function archiveCurrentDay(tournamentData, dayPts, newMatchesCount) {
-        const key = todayKey();
-        // Защита: если день уже архивирован — не перезаписываем
-        const existingRes = await authFetch(FIREBASE_URL + "/season_history/" + key + ".json");
-        if (existingRes.ok) {
-            const existing = await existingRes.json();
-            if (existing && existing.snapshot) { // Проверяем, что есть снимок
-                return { ok: false, reason: 'already_archived', date: key.replace('day_', '') };
-            }
-        }
+    async function archiveCurrentDay(key, tournamentData, dayPts, matchesCount, finalRatings) {
         const payload = {
             archivedAt: new Date().toISOString(),
             dayPts: dayPts,
-            newMatchesCount: newMatchesCount,
+            newMatchesCount: matchesCount,
+            ratings: finalRatings || {},
             snapshot: {
                 teams: tournamentData.teams || [],
                 teamPlayers: tournamentData.teamPlayers || {},
@@ -246,7 +238,7 @@
             }
         };
         const saveRes = await authFetch(FIREBASE_URL + "/season_history/" + key + ".json", {
-            method: 'PATCH', // PATCH, чтобы не затереть ratings
+            method: 'PUT',
             headers: { 'Content-Type': 'application/json' },
             body: JSON.stringify(payload)
         });
@@ -370,11 +362,11 @@
             let winPts = p.winPts || 0;
             let ratingSum = p.ratingSum || 0;
             let ratingGames = p.ratingGames || 0;
-            
+
             if (name === AUTOGOAL) winPts = 0;
 
             let avg = gamesCount > 0 ? ((winPts + goals) / gamesCount) : 0;
-            avg = Math.round(avg * 100) / 100; 
+            avg = Math.round(avg * 100) / 100;
 
             let ratingAvg = ratingGames > 0 ? (ratingSum / ratingGames) : 0;
 
@@ -533,7 +525,6 @@
                 return;
             }
 
-            // Сохраняем почту в players_map, если она указана
             if (playerEmail) {
                 const safeEmail = playerEmail.replace(/\./g, '_');
                 await authFetch(FIREBASE_URL + "/players_map/" + encodeURIComponent(safeEmail) + ".json", {
@@ -561,7 +552,7 @@
         const inputName = document.getElementById('rename-new');
         const inputEmail = document.getElementById('rename-email');
         const statusEl = document.getElementById('rename-status');
-        
+
         const oldName = sel ? sel.value : '';
         const newName = inputName ? inputName.value.trim() : '';
         const newEmail = inputEmail ? inputEmail.value.trim().toLowerCase() : '';
@@ -569,17 +560,17 @@
         if (!oldName) { alert('Выберите игрока.'); return; }
         if (!seasonScorers[oldName]) { alert('Игрок не найден.'); return; }
         if (oldName === AUTOGOAL) { alert('Имя служебного менять нельзя.'); return; }
-        
+
         let changeName = false;
         let changeEmail = false;
-        
+
         if (newName && newName !== oldName) {
             if (newName === AUTOGOAL) { alert('Имя зарезервировано.'); return; }
             const dup = Object.keys(seasonScorers).find(n => n !== oldName && n.toLowerCase() === newName.toLowerCase());
             if (dup) { alert('Игрок с именем "' + dup + '" уже есть.'); return; }
             changeName = true;
         }
-        
+
         if (newEmail) {
             changeEmail = true;
         }
@@ -639,271 +630,259 @@
     // ================= СИНХРОНИЗАЦИЯ =================
     async function syncLastGames() {
         if (!document.body.classList.contains('is-admin')) return;
-        document.getElementById('sync-status').innerText = "Считывание текущего турнира...";
+        const statusEl = document.getElementById('sync-status');
+        statusEl.innerText = "Считывание текущего турнира...";
 
         try {
             const key = todayKey();
+            const dateStr = key.replace('day_', '');
 
-            let res = await authFetch(FIREBASE_URL + "/tournament.json");
+            // 1. Защита от повторного заноса в тот же день
+            const checkRes = await authFetch(FIREBASE_URL + "/season_history/" + key + ".json");
+            if (checkRes.ok) {
+                const existing = await checkRes.json();
+                if (existing && existing.snapshot) {
+                    if (!confirm("День " + dateStr + " уже занесён в историю.\n\n" +
+                                 "Перезанести? Голы, игры, Рейт.П и оценки будут начислены ПОВТОРНО.\n\n" +
+                                 "OK — перезанести\nОтмена — отменить")) {
+                        statusEl.innerText = "Отменено. День уже занесён.";
+                        return;
+                    }
+                }
+            }
+
+            // 2. Читаем турнир
+            const res = await authFetch(FIREBASE_URL + "/tournament.json");
             if (!res.ok) {
-                alert("Не удалось прочитать данные турнира.");
-                document.getElementById('sync-status').innerText = "Ошибка чтения.";
+                alert("Не удалось прочитать данные турнира (HTTP " + res.status + ").");
+                statusEl.innerText = "Ошибка чтения.";
                 return;
             }
-            let tournamentData = await res.json();
+            const tournamentData = await res.json();
 
             if (!tournamentData || !tournamentData.games) {
-                alert("В турнире нет матчей!");
-                document.getElementById('sync-status').innerText = "Нет игр.";
+                alert("В текущем турнире нет сыгранных матчей!");
+                statusEl.innerText = "Нет игр.";
                 return;
             }
 
-            let currentGames = Object.values(tournamentData.games);
-            let currentTeams = tournamentData.teams || ["Команда 1", "Команда 2", "Команда 3"];
-            let currentTeamPlayers = tournamentData.teamPlayers || {};
+            const currentGames = Object.values(tournamentData.games);
+            const currentTeams = tournamentData.teams || ["Команда 1", "Команда 2", "Команда 3"];
+            const currentTeamPlayers = tournamentData.teamPlayers || {};
 
-            let newMatchesCount = 0;
-            let newMatches = [];
-            let skippedPlayers = new Set();
-            let autogoalMatchIds = new Set();
+            if (currentGames.length === 0) {
+                alert("В турнире нет матчей.");
+                statusEl.innerText = "Нет матчей.";
+                return;
+            }
 
-            currentGames.forEach(function(game) {
-                if (game && game.id && processedMatchIds.indexOf(game.id) === -1) {
-                    newMatches.push(game);
-                    newMatchesCount++;
-                }
-            });
-
-            // Считаем очки даже если матчи не новые (на случай пересчета оценок)
-            let dayPts = {};
+            // 3. Очки команд за день (по ВСЕМ матчам текущего турнира)
+            const dayPts = {};
             currentTeams.forEach(function(t) { dayPts[t] = 0; });
-
             currentGames.forEach(function(g) {
                 if (dayPts[g.t1] === undefined) dayPts[g.t1] = 0;
                 if (dayPts[g.t2] === undefined) dayPts[g.t2] = 0;
-                if (g.s1 > g.s2) { dayPts[g.t1] += 3; }
-                else if (g.s1 < g.s2) { dayPts[g.t2] += 3; }
+                if (g.s1 > g.s2) dayPts[g.t1] += 3;
+                else if (g.s1 < g.s2) dayPts[g.t2] += 3;
                 else { dayPts[g.t1] += 1; dayPts[g.t2] += 1; }
             });
 
-            let activePlayersToday = new Set();
-            let playerTeamToday = {};
+            // 4. Участники дня (все игроки из составов команд)
+            const activePlayersToday = new Set();
+            const playerTeamToday = {};
+            const skippedPlayers = new Set();
+            const autogoalMatchIds = new Set();
 
-            newMatches.forEach(function(game) {
-                if (game.scorers1) {
-                    game.scorers1.forEach(function(player) {
-                        let k = player.trim();
-                        if (seasonScorers[k]) {
-                            seasonScorers[k].goals += 1;
-                            if (k === AUTOGOAL) autogoalMatchIds.add(game.id);
-                        } else if (k) skippedPlayers.add(k);
-                    });
-                }
-                let pList1 = currentTeamPlayers[game.t1] || [];
-                pList1.forEach(function(p) {
-                    let k = p.trim();
-                    if (!k) return;
+            currentTeams.forEach(function(t) {
+                (currentTeamPlayers[t] || []).forEach(function(p) {
+                    const k = (p || '').trim();
+                    if (!k || k === AUTOGOAL || /^Игрок\s*\d+$/i.test(k)) return;
                     if (seasonScorers[k]) {
                         activePlayersToday.add(k);
-                        playerTeamToday[k] = game.t1;
-                    } else skippedPlayers.add(k);
+                        playerTeamToday[k] = t;
+                    } else {
+                        skippedPlayers.add(k);
+                    }
                 });
-
-                if (game.scorers2) {
-                    game.scorers2.forEach(function(player) {
-                        let k = player.trim();
-                        if (seasonScorers[k]) {
-                            seasonScorers[k].goals += 1;
-                            if (k === AUTOGOAL) autogoalMatchIds.add(game.id);
-                        } else if (k) skippedPlayers.add(k);
-                    });
-                }
-                let pList2 = currentTeamPlayers[game.t2] || [];
-                pList2.forEach(function(p) {
-                    let k = p.trim();
-                    if (!k) return;
-                    if (seasonScorers[k]) {
-                        activePlayersToday.add(k);
-                        playerTeamToday[k] = game.t2;
-                    } else skippedPlayers.add(k);
-                });
-
-                processedMatchIds.push(game.id);
             });
 
+            // 5. Голы (по ВСЕМ матчам текущего турнира)
+            currentGames.forEach(function(game) {
+                if (game.scorers1) {
+                    game.scorers1.forEach(function(player) {
+                        const k = (player || '').trim();
+                        if (!k) return;
+                        if (k === AUTOGOAL) { autogoalMatchIds.add(game.id); return; }
+                        if (seasonScorers[k]) seasonScorers[k].goals += 1;
+                        else skippedPlayers.add(k);
+                    });
+                }
+                if (game.scorers2) {
+                    game.scorers2.forEach(function(player) {
+                        const k = (player || '').trim();
+                        if (!k) return;
+                        if (k === AUTOGOAL) { autogoalMatchIds.add(game.id); return; }
+                        if (seasonScorers[k]) seasonScorers[k].goals += 1;
+                        else skippedPlayers.add(k);
+                    });
+                }
+            });
+
+            // 6. Игры и winPts (по участникам дня)
             activePlayersToday.forEach(function(player) {
                 if (!seasonScorers[player]) return;
-                if (player === AUTOGOAL) return;
                 seasonScorers[player].games += 1;
-                let teamOfPlayer = playerTeamToday[player];
+                const teamOfPlayer = playerTeamToday[player];
                 if (teamOfPlayer && dayPts[teamOfPlayer] !== undefined) {
                     seasonScorers[player].winPts += dayPts[teamOfPlayer];
                 }
             });
 
+            // Автогол
             if (seasonScorers[AUTOGOAL] && autogoalMatchIds.size > 0) {
                 seasonScorers[AUTOGOAL].games += autogoalMatchIds.size;
             }
             if (seasonScorers[AUTOGOAL]) seasonScorers[AUTOGOAL].winPts = 0;
 
-            // === РАСЧЕТ ОЦЕНОК ===
-            // 1. Читаем голоса из ветки /votes/
-            let ratingsMap = {};
+            // 7. Оценки (голоса из /votes/key/)
             let allVotesRaw = {};
             try {
                 const vRes = await authFetch(FIREBASE_URL + "/votes/" + key + ".json");
                 if (vRes.ok) allVotesRaw = await vRes.json() || {};
             } catch (e) { console.warn('Ошибка чтения голосов', e); }
 
-            let playerVotes = {}; 
-            Object.keys(allVotesRaw).forEach(voterId => {
-                let voterVotes = allVotesRaw[voterId];
-                Object.keys(voterVotes).forEach(playerName => {
+            const playerVotes = {};
+            Object.keys(allVotesRaw).forEach(function(voterId) {
+                const voterVotes = allVotesRaw[voterId] || {};
+                Object.keys(voterVotes).forEach(function(playerName) {
                     if (!playerVotes[playerName]) playerVotes[playerName] = [];
                     playerVotes[playerName].push(Number(voterVotes[playerName]));
                 });
             });
 
-            // 2. Считаем дефолтные оценки
-            let teamStats = {};
-            currentTeams.forEach(t => {
+            // Дефолтные оценки
+            const teamStats = {};
+            currentTeams.forEach(function(t) {
                 teamStats[t] = { pts: dayPts[t] || 0, goalScorers: {} };
             });
-
-            // Считаем голы в текущем дне для бонусов
-            currentGames.forEach(g => {
-                if (g.scorers1) g.scorers1.forEach(p => {
+            currentGames.forEach(function(g) {
+                if (g.scorers1) g.scorers1.forEach(function(p) {
                     if (teamStats[g.t1]) teamStats[g.t1].goalScorers[p] = (teamStats[g.t1].goalScorers[p] || 0) + 1;
                 });
-                if (g.scorers2) g.scorers2.forEach(p => {
+                if (g.scorers2) g.scorers2.forEach(function(p) {
                     if (teamStats[g.t2]) teamStats[g.t2].goalScorers[p] = (teamStats[g.t2].goalScorers[p] || 0) + 1;
                 });
             });
 
-            let sortedTeams = [...currentTeams].sort((a, b) => teamStats[b].pts - teamStats[a].pts);
-            let baseRatings = {};
+            const sortedTeams = [...currentTeams].sort(function(a, b) { return teamStats[b].pts - teamStats[a].pts; });
+            const baseRatings = {};
             if (sortedTeams.length >= 3) {
                 baseRatings[sortedTeams[0]] = 8;
-                let diff12 = teamStats[sortedTeams[0]].pts - teamStats[sortedTeams[1]].pts;
+                const diff12 = teamStats[sortedTeams[0]].pts - teamStats[sortedTeams[1]].pts;
                 baseRatings[sortedTeams[1]] = (diff12 <= 4) ? 6 : 5;
-                let diff23 = teamStats[sortedTeams[1]].pts - teamStats[sortedTeams[2]].pts;
+                const diff23 = teamStats[sortedTeams[1]].pts - teamStats[sortedTeams[2]].pts;
                 baseRatings[sortedTeams[2]] = (diff23 <= 4) ? 4 : 3;
             }
 
-            let finalRatings = {};
-            
-            // Определяем всех участников дня для расчета количества оценок
-            let allParticipants = new Set();
-            currentTeams.forEach(t => {
-                (currentTeamPlayers[t] || []).forEach(p => {
+            // Все участники дня (для расчёта среднего)
+            const allParticipants = new Set();
+            currentTeams.forEach(function(t) {
+                (currentTeamPlayers[t] || []).forEach(function(p) {
                     const name = (p || '').trim();
                     if (name && name !== AUTOGOAL && !/^Игрок\s*\d+$/i.test(name)) allParticipants.add(name);
                 });
             });
-            let totalPlayersCount = allParticipants.size;
+            const totalPlayersCount = allParticipants.size;
 
-            currentTeams.forEach(t => {
-                let players = currentTeamPlayers[t] || [];
-                let base = baseRatings[t] || 5;
-                
-                let scorers = teamStats[t].goalScorers;
-                let maxGoals = 0;
-                let secondMaxGoals = 0;
-                
-                Object.values(scorers).forEach(g => {
+            const finalRatings = {};
+
+            currentTeams.forEach(function(t) {
+                const players = currentTeamPlayers[t] || [];
+                const base = baseRatings[t] || 5;
+                const scorers = teamStats[t].goalScorers;
+
+                let maxGoals = 0, secondMaxGoals = 0;
+                Object.values(scorers).forEach(function(g) {
                     if (g > maxGoals) { secondMaxGoals = maxGoals; maxGoals = g; }
                     else if (g > secondMaxGoals && g < maxGoals) { secondMaxGoals = g; }
                 });
-                let maxCount = Object.values(scorers).filter(g => g === maxGoals).length;
+                const maxCount = Object.values(scorers).filter(function(g) { return g === maxGoals; }).length;
                 if (maxCount > 1) secondMaxGoals = maxGoals;
 
-                players.forEach(p => {
-                    let name = p.trim();
+                players.forEach(function(p) {
+                    const name = (p || '').trim();
                     if (!name || name === AUTOGOAL || /^Игрок\s*\d+$/i.test(name)) return;
-                    
+
                     let defaultScore = base;
-                    let playerGoals = scorers[name] || 0;
-                    
+                    const playerGoals = scorers[name] || 0;
                     if (playerGoals > 0) {
                         if (playerGoals === maxGoals) defaultScore += 2;
                         else if (playerGoals === secondMaxGoals && maxCount === 1) defaultScore += 1;
                     }
                     if (defaultScore > 10) defaultScore = 10;
 
-                    // Считаем итоговую оценку (среднее арифметическое)
-                    let votes = playerVotes[name] || [];
-                    
+                    const votes = playerVotes[name] || [];
                     if (totalPlayersCount <= 1) {
                         finalRatings[name] = defaultScore;
                     } else {
-                        let sum = votes.reduce((a, b) => a + b, 0);
-                        // Сколько человек не проголосовали за этого игрока
-                        let missedVotesCount = totalPlayersCount - 1 - votes.length; 
+                        const sum = votes.reduce(function(a, b) { return a + b; }, 0);
+                        let missedVotesCount = totalPlayersCount - 1 - votes.length;
                         if (missedVotesCount < 0) missedVotesCount = 0;
-                        
-                        // Прибавляем дефолты за тех, кто не голосовал
-                        let totalSum = sum + (defaultScore * missedVotesCount);
-                        let finalScore = totalSum / (totalPlayersCount - 1);
-                        
-                        finalRatings[name] = Math.round(finalScore * 10) / 10;
+                        const totalSum = sum + (defaultScore * missedVotesCount);
+                        finalRatings[name] = Math.round((totalSum / (totalPlayersCount - 1)) * 10) / 10;
                     }
                 });
             });
 
-            // 3. Записываем итоговые оценки в базу (в season_history/key/ratings)
-            const ratingPayload = {};
-            Object.keys(finalRatings).forEach(p => {
-                ratingPayload[p] = finalRatings[p];
-            });
-            
-            if (Object.keys(ratingPayload).length > 0) {
-                await authFetch(FIREBASE_URL + "/season_history/" + key + "/ratings.json", {
-                    method: 'PUT',
-                    headers: { 'Content-Type': 'application/json' },
-                    body: JSON.stringify(ratingPayload)
-                });
-            }
-
-            // 4. Обновляем seasonScorers (прибавляем к ratingSum и ratingGames)
-            Object.keys(finalRatings).forEach(p => {
+            // 8. Прибавляем оценки к seasonScorers
+            Object.keys(finalRatings).forEach(function(p) {
                 if (!seasonScorers[p]) return;
-                // Внимание: если день заносится повторно, мы можем задвоить оценки. 
-                // Но по логике (мы запрещаем заносить один и тот же день дважды в archiveCurrentDay) этого не произойдет.
                 seasonScorers[p].ratingSum = (seasonScorers[p].ratingSum || 0) + finalRatings[p];
                 seasonScorers[p].ratingGames = (seasonScorers[p].ratingGames || 0) + 1;
             });
 
-            // Сохраняем season_archive
+            // 9. Сохраняем season_archive (PUT — полная замена)
             const saveRes = await authFetch(FIREBASE_URL + "/season_archive.json", {
                 method: 'PUT',
                 headers: { 'Content-Type': 'application/json' },
-                body: JSON.stringify({ seasonScorers, processedMatchIds })
+                body: JSON.stringify({ seasonScorers: seasonScorers, processedMatchIds: processedMatchIds })
             });
             const ok = await checkWriteResponse(saveRes, 'syncLastGames');
-            if (!ok) { alert("Ошибка записи статистики сезона."); return; }
+            if (!ok) {
+                alert("Сервер отклонил запись season_archive. Проверьте права администратора.");
+                statusEl.innerText = "Ошибка записи.";
+                return;
+            }
 
-            // === АРХИВАЦИЯ ДНЯ ===
-            const arch = await archiveCurrentDay(tournamentData, dayPts, newMatchesCount);
+            // 10. Архивация дня в историю
+            const arch = await archiveCurrentDay(key, tournamentData, dayPts, currentGames.length, finalRatings);
 
-            let dayPtsText = Object.keys(dayPts).map(function(t) { return t + ": " + dayPts[t]; }).join(", ");
-            let statusMsg = "Рейтинг обновлён! Новых матчей: " + newMatchesCount +
-                            ". Очки команд за день: " + dayPtsText + ".";
+            // 11. Статус и алерт
+            const dayPtsText = Object.keys(dayPts).map(function(t) { return t + ": " + dayPts[t]; }).join(", ");
+            let statusMsg = "✅ Занесено матчей: " + currentGames.length + ". Очки команд: " + dayPtsText + ".";
             if (arch.ok) statusMsg += " 📚 День сохранён в историю.";
-            document.getElementById('sync-status').innerText = statusMsg;
+            statusEl.innerText = statusMsg;
 
             let alertMsg = "Синхронизация завершена!\n" +
-                           "Занесено новых матчей: " + newMatchesCount + ".\n" +
-                           "Очки команд за этот день:\n" +
+                           "Матчей занесено: " + currentGames.length + ".\n" +
+                           "Очки команд:\n" +
                            Object.keys(dayPts).map(function(t) { return "— " + t + ": " + dayPts[t]; }).join("\n") +
-                           "\n\nОценки рассчитаны и сохранены.";
+                           "\n\nГолы, игры, Рейт.П и оценки — начислены.";
+            if (skippedPlayers.size > 0) {
+                alertMsg += "\n\n⚠ ВНИМАНИЕ: следующие игроки есть в составе, но отсутствуют в таблице рейтинга — статистика им НЕ начислена:\n— " +
+                            Array.from(skippedPlayers).join("\n— ") +
+                            "\n\nДобавьте их через «Добавить нового игрока» и нажмите «Занести результаты» ещё раз (или перезанесите день).";
+            }
+            if (arch.ok) alertMsg += "\n\n📚 День сохранён в историю.";
             alert(alertMsg);
+
             renderSeasonTable();
             refreshRenameSelect();
 
         } catch (e) {
             console.error(e);
             alert("Ошибка: " + e.message);
-            document.getElementById('sync-status').innerText = "Ошибка.";
+            statusEl.innerText = "Ошибка.";
         }
     }
 
